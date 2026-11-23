@@ -113,6 +113,13 @@ class SynologyConfig:
         # `filestation_write_paths`. Comma-separated so one env var stays
         # readable in a compose file. Normalized at load so a malformed root
         # aborts startup instead of silently widening access.
+        # Public download links expose a file to anyone with the URL, so the
+        # tools exist only when an operator opts in.
+        self.download_links_enabled = os.getenv("MCP_ENABLE_DOWNLOAD_LINKS", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
         self.file_station_write_paths = normalize_roots(
             part.strip()
             for part in os.getenv("MCP_FILESTATION_WRITE_PATHS", "").split(",")

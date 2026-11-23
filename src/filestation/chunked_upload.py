@@ -78,12 +78,17 @@ class ChunkedUploadStore:
         self.ttl_seconds = ttl_seconds
         self._clock = clock
         self._sessions: Dict[str, UploadSession] = {}
+        # upload_id -> (finished_at, result), so a retried finish is idempotent.
+        self._finished: Dict[str, tuple] = {}
         self._lock = threading.Lock()
 
     # -- lifecycle ---------------------------------------------------------
 
     def _expire_locked(self) -> None:
         now = self._clock()
+        for upload_id, (finished_at, _result) in list(self._finished.items()):
+            if now - finished_at > self.ttl_seconds:
+                del self._finished[upload_id]
         for upload_id, session in list(self._sessions.items()):
             if now - session.last_activity > self.ttl_seconds:
                 self._drop_locked(upload_id)
@@ -165,6 +170,18 @@ class ChunkedUploadStore:
         with self._lock:
             self._drop_locked(upload_id)
 
+    def mark_finished(self, upload_id: str, result: Dict[str, Any]) -> None:
+        """Drop the staged data and remember the result for retried finishes."""
+        with self._lock:
+            self._drop_locked(upload_id)
+            self._finished[upload_id] = (self._clock(), dict(result))
+
+    def finished_result(self, upload_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            self._expire_locked()
+            entry = self._finished.get(upload_id) if isinstance(upload_id, str) else None
+        return dict(entry[1]) if entry else None
+
     # -- chunks ------------------------------------------------------------
 
     def append(
@@ -188,12 +205,20 @@ class ChunkedUploadStore:
         if not raw or len(raw) > self.max_chunk_bytes:
             raise ChunkedUploadError(f"Chunk must decode to 1..{self.max_chunk_bytes} bytes")
         digest = hashlib.sha256(raw).hexdigest()
+        if chunk_sha256 is not None and not isinstance(chunk_sha256, str):
+            raise ChunkedUploadError("chunk_sha256 must be a hex string")
         if chunk_sha256 is not None and chunk_sha256.lower() != digest:
             raise ChunkedUploadError(
                 f"chunk_sha256 mismatch for chunk {chunk_index}: received data hashes to {digest}"
             )
 
         with session.lock:
+            with self._lock:
+                still_open = self._sessions.get(upload_id) is session
+            if not still_open:  # aborted or expired meanwhile: never recreate its file
+                raise ChunkedUploadError(
+                    "Unknown or expired upload_id; start a new upload with chunked_upload_start"
+                )
             # Idempotent retry of the chunk that was just accepted.
             if chunk_index == session.next_index - 1 and digest == session.last_chunk_sha256:
                 session.last_activity = self._clock()

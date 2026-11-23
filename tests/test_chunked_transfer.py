@@ -17,7 +17,6 @@ from types import SimpleNamespace
 import pytest
 
 import filestation.synology_filestation as fs_module
-from config import config
 from filestation.chunked_upload import ChunkedUploadError, ChunkedUploadStore
 from filestation.synology_filestation import SynologyFileStation
 from mcp_server import SynologyMCPServer, ToolFailureError
@@ -275,7 +274,11 @@ def server_with_nas(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_get_filestation", lambda url: fs)
     monkeypatch.setattr(fs, "_path_exists", lambda path: path in nas.files)
     # The DSM account is confined to its own home; name it as the write root.
-    monkeypatch.setattr(type(config), "file_station_write_paths_for", lambda self, url: ("/homes/joel",))
+    import mcp_server
+
+    monkeypatch.setattr(
+        type(mcp_server.config), "file_station_write_paths_for", lambda self, url: ("/homes/joel",)
+    )
     return server, nas
 
 
@@ -428,8 +431,37 @@ def test_existing_destination_needs_overwrite(server_with_nas):
     upload_id = start_upload(server, overwrite=True)
     for index, piece in enumerate(chunks_of(DOCX)):
         append(server, upload_id, index, piece)
-    call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": DOCX_PATH})
+    # overwrite must be repeated at finish, so the confirmation shows it.
+    with pytest.raises(ToolFailureError, match="differs from the value given at start"):
+        call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": DOCX_PATH})
+    call(
+        server,
+        "_handle_chunked_upload_finish",
+        {"upload_id": upload_id, "path": DOCX_PATH, "overwrite": True},
+    )
     assert nas.files[DOCX_PATH] == DOCX
+
+
+def test_finish_risk_is_additive_unless_overwrite():
+    from tool_policy import Risk, risk_for
+    from tools import ALL_TOOLS
+
+    spec = next(s for s in ALL_TOOLS if s.name == "chunked_upload_finish")
+    assert risk_for(spec.annotations, spec.name, {"upload_id": "x", "path": "/a"}) is Risk.ADDITIVE
+    assert risk_for(spec.annotations, spec.name, {"overwrite": True}) is Risk.DESTRUCTIVE
+
+
+def test_retried_finish_is_idempotent(server_with_nas):
+    server, nas = server_with_nas
+    upload_id = start_upload(server)
+    for index, piece in enumerate(chunks_of(DOCX)):
+        append(server, upload_id, index, piece)
+    args = {"upload_id": upload_id, "path": DOCX_PATH}
+    first = call(server, "_handle_chunked_upload_finish", args)
+    again = call(server, "_handle_chunked_upload_finish", args)
+    assert again["already_finished"] is True
+    assert again["sha256"] == first["sha256"]
+    assert len(nas.uploads) == 1
 
 
 def test_abort_discards_staging(server_with_nas):
@@ -506,8 +538,12 @@ def link_server(monkeypatch):
         fs, "get_file_info", lambda path: {"path": path, "type": "file", "size": len(DOCX)}
     )
 
+    existing = []
+
     def request(api, version, method, use_post=False, **params):
         calls.append((api, method, params))
+        if method == "list":
+            return {"links": list(existing)}
         if method == "create":
             return {"links": [{"id": "Abc123", "url": "https://nas.example.com/sharing/Abc123"}]}
         return {}
@@ -517,6 +553,7 @@ def link_server(monkeypatch):
     monkeypatch.setattr(server, "_get_base_url", lambda args: BASE_URL)
     monkeypatch.setattr(server, "_get_filestation", lambda url: fs)
     monkeypatch.setattr("mcp_server.threading.Timer", FakeTimer)
+    server.existing_links = existing
     return server, calls
 
 
@@ -524,7 +561,8 @@ def test_download_link_is_revoked_after_ttl(link_server):
     server, calls = link_server
     link = call(server, "_handle_create_download_link", {"path": DOCX_PATH})
 
-    api, method, params = calls[0]
+    assert calls[0][1] == "list"
+    api, method, params = calls[1]
     assert (api, method) == ("SYNO.FileStation.Sharing", "create")
     assert json.loads(params["path"]) == [DOCX_PATH]
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", params["date_expired"])
@@ -553,8 +591,39 @@ def test_download_link_ttl_is_validated(link_server, ttl):
     assert calls == []
 
 
+def test_existing_user_link_is_never_touched(link_server):
+    server, calls = link_server
+    server.existing_links.append({"id": "Mine", "path": DOCX_PATH})
+    with pytest.raises(ToolFailureError, match="already has a sharing link"):
+        call(server, "_handle_create_download_link", {"path": DOCX_PATH})
+    assert [c[1] for c in calls] == ["list"]
+    assert FakeTimer.instances == []
+
+
+def test_revoke_refuses_links_it_did_not_create(link_server):
+    server, calls = link_server
+    with pytest.raises(ToolFailureError, match="Only links created"):
+        call(server, "_handle_revoke_download_link", {"link_id": "SomeoneElse"})
+    assert calls == []
+
+
+def test_download_links_are_off_by_default(monkeypatch, link_server):
+    server, calls = link_server
+    import mcp_server
+
+    monkeypatch.setattr(mcp_server.config, "download_links_enabled", False)
+    with pytest.raises(ToolFailureError, match="MCP_ENABLE_DOWNLOAD_LINKS"):
+        call(server, "_handle_create_download_link", {"path": DOCX_PATH})
+    assert calls == []
+    fresh = SynologyMCPServer()
+    names = {tool.name for tool in fresh._get_tool_definitions()}
+    assert "create_download_link" not in names and "revoke_download_link" not in names
+    assert "read_file_chunk" in names
+
+
 def test_revoke_rejects_malformed_ids(link_server):
     server, _ = link_server
+    server._download_link_timers["a&b=c"] = (BASE_URL, FakeTimer(1, lambda: None))
     with pytest.raises(ToolFailureError):
         call(server, "_handle_revoke_download_link", {"link_id": "a&b=c"})
 

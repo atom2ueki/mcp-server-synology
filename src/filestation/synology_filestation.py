@@ -1090,7 +1090,9 @@ class SynologyFileStation:
             )
         return bytes(out[:length])
 
-    def file_sha256(self, path: str, info: Optional[Dict[str, Any]] = None) -> str:
+    def file_sha256(
+        self, path: str, info: Optional[Dict[str, Any]] = None, *, use_cache: bool = True
+    ) -> str:
         """sha256 of the whole file, streamed and cached by size and mtime."""
         formatted_path = self._format_path(path)
         info = info or self._regular_file_info(formatted_path)
@@ -1101,7 +1103,7 @@ class SynologyFileStation:
             )
         key = (self.base_url, formatted_path, size, info.get("modified"))
         with _FILE_SHA256_CACHE_LOCK:
-            cached = _FILE_SHA256_CACHE.get(key)
+            cached = _FILE_SHA256_CACHE.get(key) if use_cache else None
             if cached is not None:
                 _FILE_SHA256_CACHE.move_to_end(key)
                 return cached
@@ -1229,7 +1231,8 @@ class SynologyFileStation:
             "remote_sha256_verified": False,
         }
         if verify_remote_sha256:
-            remote = self.file_sha256(formatted_path, info)
+            # Never trust the cache here: mtime has one-second resolution.
+            remote = self.file_sha256(formatted_path, info, use_cache=False)
             if remote != expected_sha256:
                 raise IOError(
                     f"sha256 on the NAS ({remote}) differs from the uploaded data ({expected_sha256})"
@@ -1251,6 +1254,15 @@ class SynologyFileStation:
         formatted_path = self._format_path(path)
         self._check_critical_path(formatted_path)
         info = self._regular_file_info(formatted_path)
+        # DSM may hand back (and re-date) a link someone already made for this
+        # file; the auto-revoke would then delete it. Refuse instead.
+        listing = self._make_request(
+            "SYNO.FileStation.Sharing", "3", "list", offset=0, limit=0
+        )
+        if any(link.get("path") == formatted_path for link in listing.get("links") or []):
+            raise ValueError(
+                f"{formatted_path} already has a sharing link; use it or remove it in File Station"
+            )
         data = self._make_request(
             "SYNO.FileStation.Sharing",
             "3",

@@ -465,6 +465,7 @@ The same settings can live in `settings.json` under `server.audit` (`enabled`, `
   - `length` (optional): Bytes to read (default 16 KiB, maximum 1 MiB)
   - `include_file_sha256` (optional): Include the whole-file sha256 (default true, cached per file version)
   - Returns `total_size`, `next_offset`/`eof`, `chunk_sha256`, `file_sha256`, `file_version` and `content`. Loop with `offset=next_offset` until `eof`, then compare the sha256 of the joined bytes with `file_sha256`. A short read is an error, never a silently smaller chunk.
+  - Every chunk passes through the model's context (16 KiB ≈ 15k tokens), so chunked transfer suits files up to a few hundred KB. A gateway that compresses tool results must pass base64 through unchanged (MCPHub: `toolResultCompression.binaryPayloadMaxTokens`, or exclude the server).
 - **`search_files`** - Recursively search for files and folders by name
   - `path` (required): Search directory
   - `pattern` (required): Case-insensitive substring of the name (e.g., `invoice`, `.pdf`). Wildcards are not special — DSM matches `report` and `*report*` identically.
@@ -476,10 +477,11 @@ The same settings can live in `settings.json` under `server.audit` (`enabled`, `
 - **`chunked_upload_start`** / **`chunked_upload_append`** / **`chunked_upload_finish`** / **`chunked_upload_abort`** - Upload a file in base64 pieces (up to 64 MiB)
   - `start`: `path`, `total_size`, `sha256` (of the whole file), optional `overwrite`; returns `upload_id`
   - `append`: `upload_id`, `chunk_index` (0, 1, 2, ... in order), `content` (base64, 16 KiB recommended), optional `chunk_sha256`. Re-sending the last accepted chunk unchanged is a safe retry.
-  - `finish`: `upload_id`, `path` (same as at start), optional `verify_remote_sha256` (default true). Checks byte count and sha256, uploads once, then checks size and sha256 on the NAS.
+  - `finish`: `upload_id`, `path` and `overwrite` (both as at start), optional `verify_remote_sha256` (default true). Checks byte count and sha256, uploads once, then checks size and sha256 on the NAS. Additive, and destructive (confirmation) with `overwrite: true`. A repeated finish after success returns the same result, so a lost response can be retried.
   - Chunks are staged in a private temp file in the server process; nothing reaches the NAS before `finish`. Idle uploads expire after one hour.
-- **`create_download_link`** / **`revoke_download_link`** - Temporary public HTTPS link for one file (FileStation Sharing)
-  - `path` (required), `ttl_minutes` (optional, default 15). The server revokes the link after the TTL; DSM's expiry date (day granularity) is set as a backstop in case the server restarts first. Anyone holding the URL can download the file until then.
+- **`create_download_link`** / **`revoke_download_link`** - Temporary public HTTPS link for one file (FileStation Sharing). Off by default: listed only with `MCP_ENABLE_DOWNLOAD_LINKS=true`.
+  - `path` (required), `ttl_minutes` (optional, default 15). The server revokes the link after the TTL. DSM only takes an expiry date, set to the day after the TTL ends, so if the server restarts first the link can live up to about 48 hours. Anyone holding the URL can download the file until then.
+  - A file that already has a sharing link is refused, so links made by people are never re-dated or revoked. `revoke_download_link` only accepts links this server run created.
 - **`create_directory`** - Create new directories
   - `folder_path` (required): Parent directory path starting with `/`
   - `name` (required): New directory name

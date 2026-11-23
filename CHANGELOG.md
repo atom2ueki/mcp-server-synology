@@ -12,10 +12,14 @@
 - **Chunked uploads** — `chunked_upload_start` / `_append` / `_finish` / `_abort` stage base64
   pieces in order in a private temp file (64 MiB per file, 8 open uploads, 1 h idle TTL), check
   byte count and sha256 at finish, upload once, then verify size and (by default) sha256 on the
-  NAS. Retrying the last chunk is idempotent; out-of-order chunks are refused.
-- **`create_download_link` / `revoke_download_link`** — FileStation Sharing link for one file,
-  revoked by the server after `ttl_minutes` (default 15), with DSM's day-granular expiry as a
-  backstop. Classified destructive because it exposes data to anyone holding the URL.
+  NAS. Retrying the last chunk and a finished `finish` are idempotent; out-of-order chunks are
+  refused. `finish` repeats `overwrite` and is additive unless `overwrite=true`. Every byte
+  passes through the model's context, so this suits files up to a few hundred KB.
+- **`create_download_link` / `revoke_download_link`** — opt-in (`MCP_ENABLE_DOWNLOAD_LINKS=true`)
+  FileStation Sharing link for one file, revoked by the server after `ttl_minutes` (default
+  15), with DSM's day-granular expiry as a backstop (up to ~48 h if the server restarts).
+  Refuses files that already have a link; revoke only accepts links this server run created.
+  Creating is classified destructive because it exposes data to anyone holding the URL.
 - **Write paths below `/homes`** — a write path strictly below a protected prefix (e.g.
   `MCP_FILESTATION_WRITE_PATHS=/homes/alice`) now admits writes inside it. Before, an account
   confined to its own home could not write at all under 1.9.0. The home folder itself, other

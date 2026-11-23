@@ -283,3 +283,15 @@ def pytest_sessionfinish(session, exitstatus):
     else:
         print("⚠️  Some tests failed - check output above")
     print("=" * 60)
+
+
+@pytest.fixture(autouse=True)
+def _full_catalog_includes_download_links(monkeypatch):
+    """Classification and profile tests check the whole catalog, so expose the
+    opt-in download-link tools by default; tests of the opt-out turn it off."""
+    import config as config_module
+    import mcp_server
+
+    # Both singletons, for the same reason as the confirmation fixture above.
+    monkeypatch.setattr(mcp_server.config, "download_links_enabled", True)
+    monkeypatch.setattr(config_module.config, "download_links_enabled", True)

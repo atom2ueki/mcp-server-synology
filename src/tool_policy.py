@@ -27,7 +27,7 @@ class Risk(str, Enum):
     DESTRUCTIVE = "destructive"  # removes, overwrites or replaces data; may be unrecoverable
 
 
-_OVERWRITE_TOOLS = frozenset({"create_file", "copy_file", "move_file"})
+_OVERWRITE_TOOLS = frozenset({"create_file", "copy_file", "move_file", "chunked_upload_finish"})
 
 
 def risk_for(

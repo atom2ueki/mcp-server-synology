@@ -283,8 +283,10 @@ class SynologyMCPServer:
     # if a future edit softens the classification, since overwrite/password can
     # still make one call destructive.
     _CONFIRM_SUFFIX_TOOLS = frozenset(
-        {"create_file", "copy_file", "move_file", "synology_set_user"}
+        {"create_file", "copy_file", "move_file", "synology_set_user", "chunked_upload_finish"}
     )
+    # Public links are opt-in (MCP_ENABLE_DOWNLOAD_LINKS).
+    _DOWNLOAD_LINK_TOOLS = frozenset({"create_download_link", "revoke_download_link"})
     # Class defaults so an instance built via __new__ (tests) still registers;
     # __init__ overrides both from config.
     tool_profile = "full"
@@ -349,6 +351,9 @@ class SynologyMCPServer:
         session; they are additive but exempt from profile filtering.
         """
         for spec in ALL_TOOLS:
+            if spec.name in self._DOWNLOAD_LINK_TOOLS and not config.download_links_enabled:
+                self._withheld_tools += 1
+                continue
             self._register_tool(spec)
         if not config.auto_login or not config.has_synology_credentials():
             for spec in (LOGIN_TOOL, LOGOUT_TOOL):
@@ -1555,16 +1560,30 @@ class SynologyMCPServer:
 
     async def _handle_chunked_upload_finish(self, arguments: dict) -> list[types.TextContent]:
         """Verify a staged upload, push it to the NAS and verify it there."""
+        base_url = await self._base_url_for(arguments)
+        path = self._admit_write_args("create_file", {"path": arguments["path"]}, base_url)["path"]
+        overwrite = bool(arguments.get("overwrite", False))
+        finished = self.chunked_uploads.finished_result(arguments["upload_id"])
+        if finished is not None:
+            # A retry after a lost response (e.g. a gateway timeout): the file
+            # is already on the NAS and verified.
+            if finished["path"] != path:
+                raise tool_failure("chunked_upload_mismatch", f"upload_id finished for {finished['path']}, not {path}")
+            return self._json_result({**finished, "already_finished": True})
         try:
             session = self.chunked_uploads.get(arguments["upload_id"])
         except ChunkedUploadError as exc:
             raise tool_failure("chunked_upload_invalid", str(exc)) from exc
-        base_url = await self._base_url_for(arguments)
-        path = self._admit_write_args("create_file", {"path": arguments["path"]}, base_url)["path"]
         if base_url.rstrip("/") != session.base_url.rstrip("/") or path != session.path:
             raise tool_failure(
                 "chunked_upload_mismatch",
                 f"upload_id belongs to {session.path} on {session.base_url}, not {path}",
+            )
+        if overwrite != session.overwrite:
+            raise tool_failure(
+                "chunked_upload_mismatch",
+                f"overwrite={str(overwrite).lower()} differs from the value given at start "
+                f"({str(session.overwrite).lower()})",
             )
         try:
             self.chunked_uploads.verify_complete(session)
@@ -1590,8 +1609,8 @@ class SynologyMCPServer:
             # Staged data is still intact: finish can be retried (with an
             # upload that declared overwrite=true if a bad copy now exists).
             raise tool_failure("chunked_upload_failed", f"{exc} (staged data kept; retry finish or abort)") from exc
-        self.chunked_uploads.discard(session.upload_id)
         result["upload_id"] = session.upload_id
+        self.chunked_uploads.mark_finished(session.upload_id, result)
         return self._json_result(result)
 
     async def _handle_chunked_upload_abort(self, arguments: dict) -> list[types.TextContent]:
@@ -1620,6 +1639,8 @@ class SynologyMCPServer:
 
     async def _handle_create_download_link(self, arguments: dict) -> list[types.TextContent]:
         """Create a FileStation sharing link that the server revokes after a TTL."""
+        if not config.download_links_enabled:
+            raise tool_failure("disabled", "Download links are off (set MCP_ENABLE_DOWNLOAD_LINKS=true)")
         ttl = arguments.get("ttl_minutes", self.DOWNLOAD_LINK_DEFAULT_TTL_MINUTES)
         if isinstance(ttl, bool) or not isinstance(ttl, int) or not 1 <= ttl <= 1440:
             raise tool_failure("invalid_argument", "ttl_minutes must be an integer from 1 to 1440")
@@ -1647,12 +1668,19 @@ class SynologyMCPServer:
         return self._json_result(link)
 
     async def _handle_revoke_download_link(self, arguments: dict) -> list[types.TextContent]:
+        if not config.download_links_enabled:
+            raise tool_failure("disabled", "Download links are off (set MCP_ENABLE_DOWNLOAD_LINKS=true)")
         link_id = arguments["link_id"]
         base_url, filestation = await self._filestation_for(arguments)
         with self._download_link_lock:
-            entry = self._download_link_timers.pop(link_id, None)
-        if entry is not None:
-            entry[1].cancel()
+            entry = self._download_link_timers.get(link_id)
+            if entry is None or entry[0].rstrip("/") != base_url.rstrip("/"):
+                raise tool_failure(
+                    "unknown_link",
+                    "Only links created by create_download_link in this server run can be revoked here",
+                )
+            self._download_link_timers.pop(link_id, None)
+        entry[1].cancel()
         try:
             result = await asyncio.to_thread(filestation.delete_sharing_link, link_id)
         except ValueError as exc:

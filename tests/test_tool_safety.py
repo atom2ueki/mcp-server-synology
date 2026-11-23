@@ -97,6 +97,8 @@ ADDITIVE = {
     "chunked_upload_start",  # stages locally; nothing reaches the NAS
     "chunked_upload_append",
     "chunked_upload_abort",
+    "chunked_upload_finish",  # escalates to destructive with overwrite=true
+    "revoke_download_link",  # removes only links this server made
     "ds_create_task",
     "ds_pause_tasks",
     "ds_resume_tasks",
@@ -123,9 +125,7 @@ DESTRUCTIVE = {
     "move_file",
     "copy_file",  # overwrite=true replaces the destination file
     "create_file",  # overwrite=true replaces the existing file
-    "chunked_upload_finish",  # writes the file; may overwrite
     "create_download_link",  # exposes a file to anyone with the URL
-    "revoke_download_link",
     "delete",
     "ds_delete_tasks",
     "synology_lun_delete",

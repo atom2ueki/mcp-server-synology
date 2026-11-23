@@ -146,8 +146,10 @@ TOOLS = (
             "whole file and a file_version that changes if the file changes. Use this for "
             "DOCX/PDF/XLSX and other files too large for one get_file_content call: loop "
             "with offset=next_offset until eof, then check sha256 of the joined bytes "
-            "against file_sha256. The default 16 KiB chunk stays below typical MCP gateway "
-            "output budgets."
+            "against file_sha256. Each 16 KiB chunk costs about 15k tokens of context, so "
+            "this suits files up to a few hundred KB; for larger files ask for a download "
+            "link instead. Behind a gateway that compresses tool results (e.g. MCPHub), the "
+            "gateway must pass base64 unchanged for chunks to arrive intact."
         ),
         schema=nas_required(
             {
@@ -182,7 +184,9 @@ TOOLS = (
             "one create_file call. Declare the final path, total byte count and sha256 of the "
             "whole file. Then send the pieces with chunked_upload_append (chunk_index 0, 1, "
             "2, ... in order, base64, 16 KiB recommended) and call chunked_upload_finish. "
-            "Nothing is written to the NAS before finish. Limit: 64 MiB per file."
+            "Nothing is written to the NAS before finish. Every byte passes through the "
+            "model's output, so this is practical for files up to a few hundred KB "
+            "(hard limit 64 MiB)."
         ),
         schema=nas_required(
             {
@@ -246,8 +250,9 @@ TOOLS = (
         description=(
             "Finish a chunked upload: check that the received bytes match the declared size "
             "and sha256, upload the file to the NAS in one piece, then confirm the size on "
-            "the NAS and (by default) re-read it to confirm the sha256. `path` must repeat "
-            "the destination given to chunked_upload_start."
+            "the NAS and (by default) re-read it to confirm the sha256. `path` and "
+            "`overwrite` must repeat the values given to chunked_upload_start. Calling "
+            "finish again for an upload that already finished returns the same result."
         ),
         schema={
             "type": "object",
@@ -257,6 +262,11 @@ TOOLS = (
                     "type": "string",
                     "description": "Destination path, identical to the one given at start",
                 },
+                "overwrite": {
+                    "type": "boolean",
+                    "description": "Must match the value given at start (default: false); "
+                    "true replaces an existing file",
+                },
                 "verify_remote_sha256": {
                     "type": "boolean",
                     "description": "Re-download the uploaded file and compare sha256 (default: true)",
@@ -265,7 +275,7 @@ TOOLS = (
             "required": ["upload_id", "path"],
         },
         handler="_handle_chunked_upload_finish",
-        annotations=DESTRUCTIVE,
+        annotations=ADDITIVE,
     ),
     ToolSpec(
         name="chunked_upload_abort",
@@ -286,8 +296,10 @@ TOOLS = (
             "Create a temporary public HTTPS download link for one file (FileStation "
             "Sharing), for files too large to move through tool calls. Anyone holding the "
             "link can download the file until it is revoked: the server revokes it after "
-            "ttl_minutes (default 15), and DSM's own expiry date is set as a backstop. "
-            "Revoke early with revoke_download_link."
+            "ttl_minutes (default 15); DSM's own expiry date (the day after the TTL ends, "
+            "so up to ~48 h) is the backstop if the server restarts first. Refused if the "
+            "file already has a sharing link, so links made by people are never touched. "
+            "Only available when the operator sets MCP_ENABLE_DOWNLOAD_LINKS=true."
         ),
         schema=nas_required(
             {
@@ -306,13 +318,13 @@ TOOLS = (
     ),
     ToolSpec(
         name="revoke_download_link",
-        description="Revoke a download link created with create_download_link (the file stays untouched)",
+        description="Revoke a download link that create_download_link made in this server process (other sharing links are refused; the file stays untouched)",
         schema=nas_required(
             {"link_id": {"type": "string", "description": "id returned by create_download_link"}},
             ["link_id"],
         ),
         handler="_handle_revoke_download_link",
-        annotations=DESTRUCTIVE,
+        annotations=ADDITIVE,
     ),
     ToolSpec(
         name="rename_file",
