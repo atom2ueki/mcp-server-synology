@@ -45,6 +45,7 @@ class UploadSession:
     created_at: float
     last_activity: float
     next_index: int = 0
+    finishing: bool = False
     received: int = 0
     last_chunk_sha256: Optional[str] = None
     hasher: Any = field(default_factory=hashlib.sha256)
@@ -202,6 +203,8 @@ class ChunkedUploadStore:
             raw = base64.b64decode(content, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise ChunkedUploadError("content is not valid strict base64") from exc
+        if session.finishing:
+            raise ChunkedUploadError("finish is running for this upload_id; no more chunks")
         if not raw or len(raw) > self.max_chunk_bytes:
             raise ChunkedUploadError(f"Chunk must decode to 1..{self.max_chunk_bytes} bytes")
         digest = hashlib.sha256(raw).hexdigest()
@@ -233,7 +236,15 @@ class ChunkedUploadStore:
                     f"Chunk {chunk_index} would bring the upload to "
                     f"{session.received + len(raw)} bytes, more than total_size {session.total_size}"
                 )
-            with open(session.staging_path, "ab") as handle:
+            # No O_CREAT: if an abort removed the file meanwhile, fail instead
+            # of recreating an orphan staging file.
+            try:
+                fd = os.open(session.staging_path, os.O_WRONLY | os.O_APPEND)
+            except FileNotFoundError as exc:
+                raise ChunkedUploadError(
+                    "Unknown or expired upload_id; start a new upload with chunked_upload_start"
+                ) from exc
+            with os.fdopen(fd, "ab") as handle:
                 handle.write(raw)
             session.hasher.update(raw)
             session.received += len(raw)
@@ -254,6 +265,21 @@ class ChunkedUploadStore:
             "next_chunk_index": session.next_index,
             "complete": session.received == session.total_size,
         }
+
+    def begin_finish(self, session: UploadSession) -> None:
+        """Mark a finish as running; a concurrent finish is refused, not repeated."""
+        with session.lock:
+            if session.finishing:
+                raise ChunkedUploadError(
+                    "finish is already running for this upload_id; call finish again in a "
+                    "moment to get its result"
+                )
+            session.finishing = True
+            session.last_activity = self._clock()
+
+    def end_finish(self, session: UploadSession) -> None:
+        with session.lock:
+            session.finishing = False
 
     def verify_complete(self, session: UploadSession) -> None:
         """Raise unless the staged bytes match the declared size and sha256."""

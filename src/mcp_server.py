@@ -1586,6 +1586,16 @@ class SynologyMCPServer:
                 f"({str(session.overwrite).lower()})",
             )
         try:
+            self.chunked_uploads.begin_finish(session)
+        except ChunkedUploadError as exc:
+            raise tool_failure("chunked_upload_in_progress", str(exc)) from exc
+        try:
+            return await self._finish_chunked_upload(session, arguments, base_url)
+        finally:
+            self.chunked_uploads.end_finish(session)
+
+    async def _finish_chunked_upload(self, session, arguments: dict, base_url: str):
+        try:
             self.chunked_uploads.verify_complete(session)
         except ChunkedUploadError as exc:
             if "sha256 mismatch" in str(exc):

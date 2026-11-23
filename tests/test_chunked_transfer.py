@@ -475,6 +475,32 @@ def test_abort_discards_staging(server_with_nas):
     assert not os.path.exists(staging)
 
 
+def test_concurrent_finish_is_refused_not_repeated(server_with_nas):
+    server, nas = server_with_nas
+    upload_id = start_upload(server, data=b"hello")
+    append(server, upload_id, 0, b"hello")
+    session = server.chunked_uploads.get(upload_id)
+    server.chunked_uploads.begin_finish(session)  # first finish still running
+    with pytest.raises(ToolFailureError, match="already running"):
+        call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": DOCX_PATH})
+    with pytest.raises(ToolFailureError, match="no more chunks"):
+        append(server, upload_id, 1, b"x")
+    server.chunked_uploads.end_finish(session)
+    assert nas.uploads == []
+
+
+def test_append_after_abort_does_not_recreate_staging(tmp_path):
+    import os
+
+    store = ChunkedUploadStore(str(tmp_path))
+    upload_id = store.start(BASE_URL, "/x/a", 3, hashlib.sha256(b"abc").hexdigest())["upload_id"]
+    session = store.get(upload_id)
+    os.unlink(session.staging_path)  # abort raced in between
+    with pytest.raises(ChunkedUploadError):
+        store.append(upload_id, 0, "YWJj")
+    assert not os.path.exists(session.staging_path)
+
+
 def test_idle_uploads_expire(tmp_path):
     now = [0.0]
     store = ChunkedUploadStore(str(tmp_path), ttl_seconds=10, clock=lambda: now[0])
