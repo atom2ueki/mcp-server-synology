@@ -247,3 +247,39 @@ class TestHandlers:
                 )
             )
         assert caught.value.payload["error"]["code"] == "invalid_write_path"
+
+
+class TestExplicitHomeRoot:
+    """A DSM account confined to one home can be admitted by naming that home."""
+
+    HOME = "/homes/joel"
+
+    def test_homes_stays_protected_by_default(self):
+        with pytest.raises(ValueError, match="protected"):
+            validate_write_path("/homes/joel/Files/a.docx", ())
+
+    def test_explicit_home_root_admits_writes_inside_it(self):
+        assert (
+            validate_write_path("/homes/joel/Files/a.docx", (self.HOME,))
+            == "/homes/joel/Files/a.docx"
+        )
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/homes/joel",  # the home itself: no rename/move/replace of the whole home
+            "/homes/other/a.docx",  # someone else's home
+            "/homes/joelx/a.docx",  # prefix trick
+        ],
+    )
+    def test_everything_else_under_homes_stays_refused(self, path):
+        with pytest.raises(ValueError):
+            validate_write_path(path, (self.HOME,))
+
+    def test_homes_itself_as_root_does_not_lift_protection(self):
+        with pytest.raises(ValueError, match="protected"):
+            validate_write_path("/homes/joel/a.docx", ("/homes",))
+
+    def test_other_protected_prefixes_follow_the_same_rule(self):
+        with pytest.raises(ValueError, match="protected"):
+            validate_write_path("/etc/x", ("/media",))

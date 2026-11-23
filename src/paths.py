@@ -173,8 +173,29 @@ def validate_write_path(
         raise ValueError(
             f"refusing to write a filesystem, volume, or share root: {canonical}"
         )
-    _refuse_protected(canonical, _PROTECTED_WRITE)
+    if not _inside_explicit_protected_root(canonical, roots):
+        _refuse_protected(canonical, _PROTECTED_WRITE)
     return ensure_within_roots(canonical, roots)
+
+
+def _inside_explicit_protected_root(canonical: str, roots: Iterable[str] | None) -> bool:
+    """True if an operator-configured write root below a protected prefix admits ``canonical``.
+
+    ``/homes`` is refused by default because it holds every user's home. A DSM
+    account confined to its own home (``/homes/<user>``) has nowhere else to
+    write, so naming that subtree explicitly in the write paths opts it in.
+    Only strictly deeper roots count: ``/homes`` itself as a root does not lift
+    the protection, the root folder itself stays protected, and delete keeps
+    its stricter list regardless.
+    """
+    for root in normalize_roots(roots):
+        if not any(root.startswith(p + "/") for p in _PROTECTED_WRITE):
+            continue
+        # Strictly inside: the root itself (the whole home) stays protected,
+        # so it cannot be renamed, moved away or replaced.
+        if canonical.startswith(root + "/"):
+            return True
+    return False
 
 
 def canonical_path(path: str) -> str:
