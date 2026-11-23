@@ -8,8 +8,11 @@
 | `list_directory` | List contents of a path | `path` |
 | `get_file_info` | Detailed metadata for one file/dir | `path` |
 | `get_file_content` | Read strict UTF-8 text or lossless base64 | `path` |
+| `read_file_chunk` | Read one base64 piece (`offset`, `length`) with sha256s | `path` |
 | `search_files` | Case-insensitive name substring search under a path | `path`, `pattern` |
 | `create_file` | Create a new file with content | `path` |
+| `chunked_upload_start` / `_append` / `_finish` / `_abort` | Upload a file in base64 pieces, verified by size and sha256 | see below |
+| `create_download_link` / `revoke_download_link` | Temporary public link to one file | `path` / `link_id` |
 | `create_directory` | Make a new folder | `folder_path`, `name` |
 | `rename_file` | Rename in-place | `path`, `new_name` |
 | `move_file` | Move (or rename across paths) | `source_path`, `destination_path` |
@@ -48,6 +51,14 @@ create_directory(folder_path="/volume1/projects", name="2026/q2/budgets", force_
 ### Reading file content
 
 `get_file_content` defaults to strict UTF-8 text with a 1 MiB limit. For binary data, use `encoding: "base64"`; the result includes the raw size, MIME type, SHA-256 and lossless base64 content. Raise `max_bytes` only when needed, up to the 8 MiB hard limit. For larger files, use `get_file_info` if the user only wants metadata, or `copy_file` when the bytes should stay on the NAS. Don't dump file content to chat unless the user asked to see it.
+
+### Large binary files (DOCX, PDF, XLSX …)
+
+A gateway between client and server may compress or cut large tool results, so a whole file as one base64 blob can arrive incomplete. Move such files in pieces:
+
+- **Read:** `read_file_chunk(path, offset=0)` → keep calling with `offset=next_offset` until `eof: true`. Decode and join the `content` values, then check that sha256 of the joined bytes equals `file_sha256`. If `file_version` changes between chunks, the file changed: start over.
+- **Write:** compute size and sha256 locally, `chunked_upload_start(path, total_size, sha256)`, then `chunked_upload_append(upload_id, chunk_index, content)` for 0, 1, 2 … in order, then `chunked_upload_finish(upload_id, path)`. On a lost response, re-send the same chunk; it is accepted once.
+- **Very large files:** `create_download_link(path)` gives an HTTPS link that the server revokes after 15 minutes. It is public while it lives: only create one when the user asked for it.
 
 ### Move vs. rename
 

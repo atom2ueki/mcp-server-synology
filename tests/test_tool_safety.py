@@ -38,6 +38,7 @@ READ_ONLY = {
     "get_file_info",
     "search_files",
     "get_file_content",
+    "read_file_chunk",
     "ds_get_info",
     "ds_list_tasks",
     "ds_get_statistics",
@@ -93,6 +94,9 @@ ADDITIVE = {
     "synology_login",
     "synology_logout",
     "create_directory",
+    "chunked_upload_start",  # stages locally; nothing reaches the NAS
+    "chunked_upload_append",
+    "chunked_upload_abort",
     "ds_create_task",
     "ds_pause_tasks",
     "ds_resume_tasks",
@@ -119,6 +123,9 @@ DESTRUCTIVE = {
     "move_file",
     "copy_file",  # overwrite=true replaces the destination file
     "create_file",  # overwrite=true replaces the existing file
+    "chunked_upload_finish",  # writes the file; may overwrite
+    "create_download_link",  # exposes a file to anyone with the URL
+    "revoke_download_link",
     "delete",
     "ds_delete_tasks",
     "synology_lun_delete",

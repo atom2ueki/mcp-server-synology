@@ -1,0 +1,580 @@
+"""Chunked binary reads/uploads and temporary download links. No live NAS.
+
+The motivating case: an MCP gateway with an output budget compresses a tool
+result that carries a whole 55 KB DOCX as base64, so the file arrives cut off.
+Reading and writing it in 16 KiB pieces must reproduce it byte for byte.
+"""
+
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import re
+import zipfile
+from types import SimpleNamespace
+
+import pytest
+
+import filestation.synology_filestation as fs_module
+from config import config
+from filestation.chunked_upload import ChunkedUploadError, ChunkedUploadStore
+from filestation.synology_filestation import SynologyFileStation
+from mcp_server import SynologyMCPServer, ToolFailureError
+
+BASE_URL = "https://nas.example.com:5001"
+DOCX_PATH = "/homes/joel/Files/00 Temp/Bericht.docx"
+CHUNK = 16 * 1024
+
+
+def make_docx(target_size: int = 55 * 1024) -> bytes:
+    """A real, openable DOCX of about `target_size` bytes (incompressible padding)."""
+    rng = hashlib.sha256(b"seed")
+    padding = bytearray()
+    while len(padding) < target_size:
+        rng = hashlib.sha256(rng.digest())
+        padding.extend(rng.digest())
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>",
+        )
+        zf.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>Testbericht</w:t></w:r></w:p></w:body></w:document>",
+        )
+        zf.writestr(zipfile.ZipInfo("word/media/image1.bin"), bytes(padding), zipfile.ZIP_STORED)
+    data = buf.getvalue()
+    assert 50 * 1024 < len(data) < 60 * 1024
+    return data
+
+
+DOCX = make_docx()
+
+
+class FakeResponse:
+    def __init__(self, body: bytes, status: int = 200, headers=None):
+        self._body = body
+        self.status_code = status
+        self.headers = {"Content-Type": "application/octet-stream", **(headers or {})}
+        self.closed = False
+        self.bytes_served = 0
+
+    def raise_for_status(self):
+        return None
+
+    def iter_content(self, chunk_size):
+        for i in range(0, len(self._body), chunk_size):
+            piece = self._body[i : i + chunk_size]
+            self.bytes_served += len(piece)
+            yield piece
+
+    def json(self):
+        return json.loads(self._body)
+
+    def close(self):
+        self.closed = True
+
+
+class FakeNAS:
+    """In-memory File Station: getinfo, Download (with/without Range), Upload."""
+
+    def __init__(self, files, *, honor_range=True, mtime=1_700_000_000):
+        self.files = dict(files)
+        self.honor_range = honor_range
+        self.mtime = mtime
+        self.downloads = []  # (path, range header or None)
+        self.responses = []
+        self.uploads = []
+        self.corrupt_uploads = False
+
+    def info(self, path):
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        return {"path": path, "type": "file", "size": len(self.files[path]), "modified": self.mtime}
+
+    def get(self, url, params=None, headers=None, **kwargs):
+        path = params["path"]
+        body = self.files[path]
+        rng = (headers or {}).get("Range")
+        self.downloads.append((path, rng))
+        if rng and self.honor_range:
+            start, end = map(int, re.match(r"bytes=(\d+)-(\d+)", rng).groups())
+            response = FakeResponse(
+                body[start : end + 1],
+                status=206,
+                headers={"Content-Range": f"bytes {start}-{end}/{len(body)}"},
+            )
+        else:
+            response = FakeResponse(body)
+        self.responses.append(response)
+        return response
+
+    def upload(self, local_path, directory, filename, overwrite, media_type, size):
+        with open(local_path, "rb") as handle:
+            data = handle.read()
+        target = f"{directory}/{filename}"
+        if target in self.files and not overwrite:
+            raise Exception("Upload failed with error: 414")
+        if self.corrupt_uploads:
+            data = data[:-1] + bytes([data[-1] ^ 0xFF])
+        self.files[target] = data
+        self.mtime += 1
+        self.uploads.append((target, size))
+
+
+@pytest.fixture(autouse=True)
+def _clear_sha_cache():
+    fs_module._FILE_SHA256_CACHE.clear()
+    yield
+    fs_module._FILE_SHA256_CACHE.clear()
+
+
+def make_fs(monkeypatch, nas: FakeNAS) -> SynologyFileStation:
+    fs = SynologyFileStation(BASE_URL, "SID", syno_token="TOKEN")
+    monkeypatch.setattr(fs, "get_file_info", nas.info)
+    monkeypatch.setattr(fs, "_upload_local_file", nas.upload)
+    monkeypatch.setattr(fs_module.requests, "get", nas.get)
+    return fs
+
+
+def reassemble(read_chunk):
+    """Loop read_file_chunk until eof, as a client would."""
+    parts, offset, chunks = [], 0, []
+    while True:
+        chunk = read_chunk(offset)
+        chunks.append(chunk)
+        raw = base64.b64decode(chunk["content"], validate=True)
+        assert hashlib.sha256(raw).hexdigest() == chunk["chunk_sha256"]
+        assert chunk["offset"] == offset and chunk["length"] == len(raw)
+        parts.append(raw)
+        if chunk["eof"]:
+            assert chunk["next_offset"] is None
+            break
+        offset = chunk["next_offset"]
+    return b"".join(parts), chunks
+
+
+# ---------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("honor_range", [True, False], ids=["range-206", "no-range-200"])
+def test_55kb_docx_read_in_16kb_chunks_is_identical(monkeypatch, honor_range):
+    nas = FakeNAS({DOCX_PATH: DOCX}, honor_range=honor_range)
+    fs = make_fs(monkeypatch, nas)
+
+    data, chunks = reassemble(lambda off: fs.read_file_chunk(DOCX_PATH, off, CHUNK))
+
+    expected_sha = hashlib.sha256(DOCX).hexdigest()
+    assert data == DOCX
+    assert hashlib.sha256(data).hexdigest() == expected_sha
+    assert {c["file_sha256"] for c in chunks} == {expected_sha}
+    assert {c["total_size"] for c in chunks} == {len(DOCX)}
+    assert len({c["file_version"] for c in chunks}) == 1
+    assert len(chunks) == -(-len(DOCX) // CHUNK) == 4
+    # Each result stays small: 16 KiB raw is < 22 000 base64 characters.
+    assert max(len(c["content"]) for c in chunks) <= 4 * CHUNK // 3 + 4
+    assert zipfile.ZipFile(io.BytesIO(data)).testzip() is None
+    # Whole-file hash computed once (one full download), then cached.
+    assert sum(1 for _p, rng in nas.downloads if rng is None) == 1
+    assert all(r.closed for r in nas.responses)
+
+
+def test_without_range_support_the_stream_is_cut_after_the_chunk(monkeypatch):
+    big = DOCX * 6  # larger than one 64 KiB stream block
+    nas = FakeNAS({DOCX_PATH: big}, honor_range=False)
+    fs = make_fs(monkeypatch, nas)
+
+    chunk = fs.read_file_chunk(DOCX_PATH, CHUNK, CHUNK, include_file_sha256=False)
+
+    assert base64.b64decode(chunk["content"]) == big[CHUNK : 2 * CHUNK]
+    assert nas.responses[-1].bytes_served <= 64 * 1024
+    assert nas.responses[-1].closed
+
+
+def test_short_read_is_an_error_not_a_smaller_chunk(monkeypatch):
+    nas = FakeNAS({DOCX_PATH: DOCX})
+    fs = make_fs(monkeypatch, nas)
+    original_get = nas.get
+
+    def truncating_get(*args, **kwargs):
+        response = original_get(*args, **kwargs)
+        response._body = response._body[:100]
+        return response
+
+    monkeypatch.setattr(fs_module.requests, "get", truncating_get)
+    with pytest.raises(IOError, match="Short read"):
+        fs.read_file_chunk(DOCX_PATH, 0, CHUNK, include_file_sha256=False)
+
+
+def test_wrong_content_range_is_rejected(monkeypatch):
+    nas = FakeNAS({DOCX_PATH: DOCX})
+    fs = make_fs(monkeypatch, nas)
+    original_get = nas.get
+
+    def shifted_get(*args, **kwargs):
+        response = original_get(*args, **kwargs)
+        response.headers["Content-Range"] = f"bytes 1-{CHUNK}/{len(DOCX)}"
+        return response
+
+    monkeypatch.setattr(fs_module.requests, "get", shifted_get)
+    with pytest.raises(IOError, match="Content-Range"):
+        fs.read_file_chunk(DOCX_PATH, 0, CHUNK, include_file_sha256=False)
+
+
+def test_file_change_invalidates_cached_sha(monkeypatch):
+    nas = FakeNAS({DOCX_PATH: DOCX})
+    fs = make_fs(monkeypatch, nas)
+    first = fs.read_file_chunk(DOCX_PATH, 0, CHUNK)
+    nas.files[DOCX_PATH] = DOCX[::-1]
+    nas.mtime += 1
+    second = fs.read_file_chunk(DOCX_PATH, 0, CHUNK)
+    assert first["file_version"] != second["file_version"]
+    assert second["file_sha256"] == hashlib.sha256(DOCX[::-1]).hexdigest()
+
+
+def test_offset_bounds(monkeypatch):
+    nas = FakeNAS({DOCX_PATH: DOCX})
+    fs = make_fs(monkeypatch, nas)
+    end = fs.read_file_chunk(DOCX_PATH, len(DOCX), CHUNK, include_file_sha256=False)
+    assert end["length"] == 0 and end["eof"] and end["content"] == ""
+    with pytest.raises(ValueError, match="beyond the end"):
+        fs.read_file_chunk(DOCX_PATH, len(DOCX) + 1, CHUNK)
+    for bad in ({"offset": -1}, {"length": 0}, {"length": 2 * 1024 * 1024}, {"offset": True}):
+        args = {"offset": 0, "length": CHUNK, **bad}
+        with pytest.raises(ValueError):
+            fs.read_file_chunk(DOCX_PATH, args["offset"], args["length"])
+
+
+def test_oversize_get_file_content_points_to_chunked_reads(monkeypatch):
+    nas = FakeNAS({DOCX_PATH: DOCX})
+    fs = make_fs(monkeypatch, nas)
+    with pytest.raises(ValueError, match="read_file_chunk"):
+        fs.get_file_content(DOCX_PATH, "base64", 9000)
+
+
+# ---------------------------------------------------------------------------
+# Uploading
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def server_with_nas(monkeypatch, tmp_path):
+    nas = FakeNAS({})
+    fs = make_fs(monkeypatch, nas)
+    server = SynologyMCPServer()
+    server.chunked_uploads = ChunkedUploadStore(str(tmp_path / "staging"))
+    monkeypatch.setattr(server, "_get_base_url", lambda args: BASE_URL)
+    monkeypatch.setattr(server, "_get_filestation", lambda url: fs)
+    monkeypatch.setattr(fs, "_path_exists", lambda path: path in nas.files)
+    # The DSM account is confined to its own home; name it as the write root.
+    monkeypatch.setattr(type(config), "file_station_write_paths_for", lambda self, url: ("/homes/joel",))
+    return server, nas
+
+
+def call(server, handler, arguments):
+    result = asyncio.run(getattr(server, handler)(arguments))
+    return json.loads(result[0].text)
+
+
+def chunks_of(data: bytes, size: int = CHUNK):
+    return [data[i : i + size] for i in range(0, len(data), size)]
+
+
+def test_55kb_docx_upload_in_16kb_chunks_is_identical(server_with_nas):
+    server, nas = server_with_nas
+    sha = hashlib.sha256(DOCX).hexdigest()
+
+    started = call(
+        server,
+        "_handle_chunked_upload_start",
+        {"path": DOCX_PATH, "total_size": len(DOCX), "sha256": sha},
+    )
+    assert started["expected_chunks"] == 4
+    for index, piece in enumerate(chunks_of(DOCX)):
+        progress = call(
+            server,
+            "_handle_chunked_upload_append",
+            {
+                "upload_id": started["upload_id"],
+                "chunk_index": index,
+                "content": base64.b64encode(piece).decode(),
+                "chunk_sha256": hashlib.sha256(piece).hexdigest(),
+            },
+        )
+        assert progress["next_chunk_index"] == index + 1
+    assert progress["complete"] is True
+    assert nas.uploads == []  # nothing reached the NAS before finish
+
+    done = call(
+        server,
+        "_handle_chunked_upload_finish",
+        {"upload_id": started["upload_id"], "path": DOCX_PATH},
+    )
+
+    assert done["remote_size_verified"] and done["remote_sha256_verified"]
+    assert nas.files[DOCX_PATH] == DOCX
+    assert hashlib.sha256(nas.files[DOCX_PATH]).hexdigest() == sha
+    assert nas.uploads == [(DOCX_PATH, len(DOCX))]
+
+    # Read it back in chunks through the MCP handler as well.
+    def read(offset):
+        return call(
+            server, "_handle_read_file_chunk", {"path": DOCX_PATH, "offset": offset, "length": CHUNK}
+        )
+
+    data, _ = reassemble(read)
+    assert data == DOCX
+
+    # The session is gone after a successful finish.
+    with pytest.raises(ToolFailureError, match="Unknown or expired"):
+        call(server, "_handle_chunked_upload_append", {"upload_id": started["upload_id"], "chunk_index": 4, "content": "AA=="})
+
+
+def start_upload(server, data=DOCX, path=DOCX_PATH, sha=None, **extra):
+    return call(
+        server,
+        "_handle_chunked_upload_start",
+        {"path": path, "total_size": len(data), "sha256": sha or hashlib.sha256(data).hexdigest(), **extra},
+    )["upload_id"]
+
+
+def append(server, upload_id, index, piece):
+    return call(
+        server,
+        "_handle_chunked_upload_append",
+        {"upload_id": upload_id, "chunk_index": index, "content": base64.b64encode(piece).decode()},
+    )
+
+
+def test_out_of_order_chunk_is_refused_and_retry_is_idempotent(server_with_nas):
+    server, _ = server_with_nas
+    upload_id = start_upload(server)
+    pieces = chunks_of(DOCX)
+    append(server, upload_id, 0, pieces[0])
+    with pytest.raises(ToolFailureError, match="Expected chunk_index 1, got 2"):
+        append(server, upload_id, 2, pieces[2])
+    retry = append(server, upload_id, 0, pieces[0])
+    assert retry["duplicate"] is True and retry["received_bytes"] == len(pieces[0])
+    with pytest.raises(ToolFailureError, match="Expected chunk_index 1, got 0"):
+        append(server, upload_id, 0, pieces[1])  # same index, different bytes
+
+
+def test_finish_refuses_incomplete_upload(server_with_nas):
+    server, nas = server_with_nas
+    upload_id = start_upload(server)
+    append(server, upload_id, 0, chunks_of(DOCX)[0])
+    with pytest.raises(ToolFailureError, match="Upload incomplete"):
+        call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": DOCX_PATH})
+    assert nas.files == {}
+
+
+def test_finish_refuses_wrong_sha_and_discards(server_with_nas):
+    server, nas = server_with_nas
+    upload_id = start_upload(server, sha="0" * 64)
+    for index, piece in enumerate(chunks_of(DOCX)):
+        append(server, upload_id, index, piece)
+    with pytest.raises(ToolFailureError, match="sha256 mismatch"):
+        call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": DOCX_PATH})
+    assert nas.files == {}
+    with pytest.raises(ToolFailureError, match="Unknown or expired"):
+        call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": DOCX_PATH})
+
+
+def test_too_many_bytes_are_refused(server_with_nas):
+    server, _ = server_with_nas
+    upload_id = start_upload(server, data=b"x" * 10)
+    with pytest.raises(ToolFailureError, match="more than total_size"):
+        append(server, upload_id, 0, b"y" * 11)
+
+
+def test_finish_path_must_match_start(server_with_nas):
+    server, nas = server_with_nas
+    upload_id = start_upload(server, data=b"hello")
+    append(server, upload_id, 0, b"hello")
+    with pytest.raises(ToolFailureError, match="belongs to"):
+        call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": "/homes/joel/other.docx"})
+    assert nas.files == {}
+
+
+def test_upload_outside_write_root_is_refused(server_with_nas):
+    server, _ = server_with_nas
+    with pytest.raises(ToolFailureError, match="protected"):
+        start_upload(server, data=b"x", path="/homes/other/a.bin")
+
+
+def test_remote_corruption_is_detected(server_with_nas):
+    server, nas = server_with_nas
+    nas.corrupt_uploads = True
+    upload_id = start_upload(server)
+    for index, piece in enumerate(chunks_of(DOCX)):
+        append(server, upload_id, index, piece)
+    with pytest.raises(ToolFailureError, match="differs from the uploaded data"):
+        call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": DOCX_PATH})
+
+
+def test_existing_destination_needs_overwrite(server_with_nas):
+    server, nas = server_with_nas
+    nas.files[DOCX_PATH] = b"old"
+    with pytest.raises(ToolFailureError, match="already exists"):
+        start_upload(server)
+    upload_id = start_upload(server, overwrite=True)
+    for index, piece in enumerate(chunks_of(DOCX)):
+        append(server, upload_id, index, piece)
+    call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": DOCX_PATH})
+    assert nas.files[DOCX_PATH] == DOCX
+
+
+def test_abort_discards_staging(server_with_nas):
+    server, _ = server_with_nas
+    upload_id = start_upload(server, data=b"hello")
+    append(server, upload_id, 0, b"hel")
+    staging = server.chunked_uploads.get(upload_id).staging_path
+    assert call(server, "_handle_chunked_upload_abort", {"upload_id": upload_id})["aborted"]
+    import os
+
+    assert not os.path.exists(staging)
+
+
+def test_idle_uploads_expire(tmp_path):
+    now = [0.0]
+    store = ChunkedUploadStore(str(tmp_path), ttl_seconds=10, clock=lambda: now[0])
+    upload_id = store.start(BASE_URL, "/x/a.bin", 1, hashlib.sha256(b"a").hexdigest())["upload_id"]
+    now[0] = 11
+    with pytest.raises(ChunkedUploadError, match="expired"):
+        store.append(upload_id, 0, "YQ==")
+
+
+def test_store_limits(tmp_path):
+    store = ChunkedUploadStore(str(tmp_path), max_sessions=1, max_file_bytes=100)
+    sha = hashlib.sha256(b"").hexdigest()
+    with pytest.raises(ChunkedUploadError, match="limit"):
+        store.start(BASE_URL, "/x/a", 101, sha)
+    with pytest.raises(ChunkedUploadError, match="sha256"):
+        store.start(BASE_URL, "/x/a", 1, "nothex")
+    store.start(BASE_URL, "/x/a", 0, sha)
+    with pytest.raises(ChunkedUploadError, match="Too many"):
+        store.start(BASE_URL, "/x/b", 0, sha)
+
+
+def test_invalid_base64_is_refused(tmp_path):
+    store = ChunkedUploadStore(str(tmp_path))
+    upload_id = store.start(BASE_URL, "/x/a", 3, hashlib.sha256(b"abc").hexdigest())["upload_id"]
+    with pytest.raises(ChunkedUploadError, match="base64"):
+        store.append(upload_id, 0, "not base64!")
+
+
+def test_zero_byte_file_needs_no_chunks(server_with_nas):
+    server, nas = server_with_nas
+    upload_id = start_upload(server, data=b"", path="/homes/joel/empty.txt")
+    call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": "/homes/joel/empty.txt"})
+    assert nas.files["/homes/joel/empty.txt"] == b""
+
+
+# ---------------------------------------------------------------------------
+# Download links
+# ---------------------------------------------------------------------------
+
+
+class FakeTimer:
+    instances = []
+
+    def __init__(self, seconds, fn):
+        self.seconds, self.fn, self.cancelled, self.daemon = seconds, fn, False, False
+        FakeTimer.instances.append(self)
+
+    def start(self):
+        pass
+
+    def cancel(self):
+        self.cancelled = True
+
+
+@pytest.fixture
+def link_server(monkeypatch):
+    FakeTimer.instances = []
+    calls = []
+    fs = SynologyFileStation(BASE_URL, "SID")
+    monkeypatch.setattr(
+        fs, "get_file_info", lambda path: {"path": path, "type": "file", "size": len(DOCX)}
+    )
+
+    def request(api, version, method, use_post=False, **params):
+        calls.append((api, method, params))
+        if method == "create":
+            return {"links": [{"id": "Abc123", "url": "https://nas.example.com/sharing/Abc123"}]}
+        return {}
+
+    monkeypatch.setattr(fs, "_make_request", request)
+    server = SynologyMCPServer()
+    monkeypatch.setattr(server, "_get_base_url", lambda args: BASE_URL)
+    monkeypatch.setattr(server, "_get_filestation", lambda url: fs)
+    monkeypatch.setattr("mcp_server.threading.Timer", FakeTimer)
+    return server, calls
+
+
+def test_download_link_is_revoked_after_ttl(link_server):
+    server, calls = link_server
+    link = call(server, "_handle_create_download_link", {"path": DOCX_PATH})
+
+    api, method, params = calls[0]
+    assert (api, method) == ("SYNO.FileStation.Sharing", "create")
+    assert json.loads(params["path"]) == [DOCX_PATH]
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", params["date_expired"])
+    assert link["url"].startswith("https://") and link["id"] == "Abc123"
+    timer = FakeTimer.instances[0]
+    assert timer.seconds == 15 * 60 and timer.daemon
+
+    timer.fn()  # TTL elapses
+    assert calls[-1][1] == "delete" and calls[-1][2]["id"] == "Abc123"
+
+
+def test_manual_revoke_cancels_timer(link_server):
+    server, calls = link_server
+    call(server, "_handle_create_download_link", {"path": DOCX_PATH, "ttl_minutes": 5})
+    assert FakeTimer.instances[0].seconds == 300
+    call(server, "_handle_revoke_download_link", {"link_id": "Abc123"})
+    assert FakeTimer.instances[0].cancelled
+    assert calls[-1][1] == "delete"
+
+
+@pytest.mark.parametrize("ttl", [0, 1441, True, "15"])
+def test_download_link_ttl_is_validated(link_server, ttl):
+    server, calls = link_server
+    with pytest.raises(ToolFailureError, match="ttl_minutes"):
+        call(server, "_handle_create_download_link", {"path": DOCX_PATH, "ttl_minutes": ttl})
+    assert calls == []
+
+
+def test_revoke_rejects_malformed_ids(link_server):
+    server, _ = link_server
+    with pytest.raises(ToolFailureError):
+        call(server, "_handle_revoke_download_link", {"link_id": "a&b=c"})
+
+
+def test_tool_schemas_are_registered():
+    server = SynologyMCPServer()
+    tools = {tool.name: tool for tool in server._get_tool_definitions()}
+    for name in (
+        "read_file_chunk",
+        "chunked_upload_start",
+        "chunked_upload_append",
+        "chunked_upload_finish",
+        "chunked_upload_abort",
+        "create_download_link",
+        "revoke_download_link",
+    ):
+        assert name in tools
+    assert tools["read_file_chunk"].input_schema["required"] == ["path"]
+    assert SimpleNamespace(**tools["chunked_upload_start"].input_schema).required == [
+        "path",
+        "total_size",
+        "sha256",
+    ]

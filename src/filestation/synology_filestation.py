@@ -8,9 +8,12 @@ import logging
 import mimetypes
 import os
 import posixpath
+import re
 import tempfile
+import threading
 import time
 import unicodedata
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -18,12 +21,32 @@ import requests
 
 logger = logging.getLogger(__name__)
 
+# Whole-file sha256 by (base_url, path, size, mtime). A chunked read of a 20 MB
+# file in 16 KiB pieces calls read_file_chunk ~1300 times; hashing the whole
+# file on every call would download it ~1300 times. The key includes size and
+# mtime, so an edited file gets a fresh hash.
+_FILE_SHA256_CACHE: "OrderedDict[tuple, str]" = OrderedDict()
+_FILE_SHA256_CACHE_MAX = 64
+_FILE_SHA256_CACHE_LOCK = threading.Lock()
+_CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
+
 
 class SynologyFileStation:
     """Handles Synology FileStation API operations."""
 
     DEFAULT_MAX_BYTES = 1024 * 1024
     MAX_CONTENT_BYTES = 8 * 1024 * 1024
+    # Chunked reads: one chunk must stay small enough to pass an MCP gateway's
+    # output budget unaltered (16 KiB raw is ~22 KB of base64).
+    DEFAULT_CHUNK_BYTES = 16 * 1024
+    MAX_CHUNK_BYTES = 1024 * 1024
+    # Largest file whose whole-file sha256 a chunked read will compute.
+    MAX_CHUNKED_FILE_BYTES = 256 * 1024 * 1024
+    # Timeouts for streaming a whole file (sha256, upload): seconds base plus a
+    # conservative per-MiB allowance for a NAS reached over the internet.
+    TRANSFER_TIMEOUT_BASE = 30.0
+    TRANSFER_TIMEOUT_PER_MIB = 4.0
+    TRANSFER_TIMEOUT_MAX = 900.0
 
     def __init__(
         self,
@@ -608,40 +631,9 @@ class SynologyFileStation:
             temp_file_path = temp_file.name
 
         try:
-            # Use context manager for session to prevent resource leak
-            with requests.Session() as session:
-                with open(temp_file_path, "rb") as payload:
-                    # Build URL with parameters
-                    url = f"{self.api_url}?api=SYNO.FileStation.Upload&version=2&method=upload&_sid={self.session_id}"
-
-                    # Create multipart data
-                    files = {"file": (filename, payload, media_type)}
-
-                    data = {
-                        "path": directory,
-                        "create_parents": "true",
-                        "overwrite": str(overwrite).lower(),
-                    }
-
-                    # Make the request — thread X-SYNO-TOKEN for DSM 7.3.2+ CSRF;
-                    # let requests set Content-Type with the multipart boundary.
-                    upload_headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
-                    response = session.post(
-                        url,
-                        files=files,
-                        data=data,
-                        headers=upload_headers,
-                        verify=self.verify_ssl,
-                        timeout=15,
-                    )
-                    response.raise_for_status()
-
-                    result = response.json()
-
-                    if not result.get("success"):
-                        error_code = result.get("error", {}).get("code", "unknown")
-                        raise Exception(f"Upload failed with error: {error_code}")
-
+            self._upload_local_file(
+                temp_file_path, directory, filename, overwrite, media_type, len(payload_bytes)
+            )
             return {
                 "success": True,
                 "path": formatted_path,
@@ -658,6 +650,56 @@ class SynologyFileStation:
                 os.unlink(temp_file_path)
             except Exception:
                 pass  # Ignore cleanup errors
+
+    @classmethod
+    def _transfer_timeout(cls, size: int) -> float:
+        """Read timeout for streaming `size` bytes; 15 s was too short for MBs."""
+        mib = max(0, size) / (1024 * 1024)
+        return min(cls.TRANSFER_TIMEOUT_MAX, cls.TRANSFER_TIMEOUT_BASE + mib * cls.TRANSFER_TIMEOUT_PER_MIB)
+
+    def _upload_local_file(
+        self,
+        local_path: str,
+        directory: str,
+        filename: str,
+        overwrite: bool,
+        media_type: str,
+        size: int,
+    ) -> None:
+        """Upload one local file to `directory/filename` via FileStation.Upload."""
+        # Use context manager for session to prevent resource leak
+        with requests.Session() as session:
+            with open(local_path, "rb") as payload:
+                # Build URL with parameters
+                url = f"{self.api_url}?api=SYNO.FileStation.Upload&version=2&method=upload&_sid={self.session_id}"
+
+                # Create multipart data
+                files = {"file": (filename, payload, media_type)}
+
+                data = {
+                    "path": directory,
+                    "create_parents": "true",
+                    "overwrite": str(overwrite).lower(),
+                }
+
+                # Make the request — thread X-SYNO-TOKEN for DSM 7.3.2+ CSRF;
+                # let requests set Content-Type with the multipart boundary.
+                upload_headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
+                response = session.post(
+                    url,
+                    files=files,
+                    data=data,
+                    headers=upload_headers,
+                    verify=self.verify_ssl,
+                    timeout=(15, self._transfer_timeout(size)),
+                )
+                response.raise_for_status()
+
+                result = response.json()
+
+                if not result.get("success"):
+                    error_code = result.get("error", {}).get("code", "unknown")
+                    raise Exception(f"Upload failed with error: {error_code}")
 
     def create_directory(
         self, folder_path: str, name: str, force_parent: bool = False
@@ -878,7 +920,8 @@ class SynologyFileStation:
             raise ValueError("FileStation returned an invalid file size")
         if expected_size > max_bytes:
             raise ValueError(
-                f"File is {expected_size} bytes, exceeding max_bytes={max_bytes}"
+                f"File is {expected_size} bytes, exceeding max_bytes={max_bytes}. "
+                "Read it in pieces with read_file_chunk (offset/length) instead."
             )
 
         # Use the download API and consume raw bytes. response.text is lossy for
@@ -943,6 +986,299 @@ class SynologyFileStation:
             "sha256": hashlib.sha256(raw).hexdigest(),
             "content": base64.b64encode(raw).decode("ascii"),
         }
+
+    # ------------------------------------------------------------------
+    # Chunked binary reads
+    # ------------------------------------------------------------------
+
+    def _regular_file_info(self, formatted_path: str) -> Dict[str, Any]:
+        info = self.get_file_info(formatted_path)
+        if info.get("type") != "file":
+            raise ValueError(f"Path is not a regular file: {formatted_path}")
+        size = info.get("size")
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            raise ValueError("FileStation returned an invalid file size")
+        return info
+
+    def _open_download(
+        self, formatted_path: str, *, byte_range: Optional[tuple] = None, timeout: float = 15
+    ):
+        """Start a streaming FileStation download, optionally with a Range header."""
+        headers: Dict[str, str] = {}
+        if self.syno_token:
+            headers["X-SYNO-TOKEN"] = self.syno_token
+        if byte_range is not None:
+            headers["Range"] = f"bytes={byte_range[0]}-{byte_range[1]}"
+        response = requests.get(
+            f"{self.base_url}/webapi/entry.cgi",
+            params={
+                "api": "SYNO.FileStation.Download",
+                "version": "2",
+                "method": "download",
+                "path": formatted_path,
+                "_sid": self.session_id,
+            },
+            headers=headers or None,
+            verify=self.verify_ssl,
+            stream=True,
+            timeout=(15, timeout),
+        )
+        try:
+            response.raise_for_status()
+            if "application/json" in response.headers.get("Content-Type", ""):
+                error_data = response.json()
+                if not error_data.get("success"):
+                    error_code = error_data.get("error", {}).get("code", "unknown")
+                    raise Exception(f"Synology API error: {error_code}")
+        except BaseException:
+            response.close()
+            raise
+        return response
+
+    def _read_range(self, formatted_path: str, offset: int, length: int, total_size: int) -> bytes:
+        """Return exactly `length` bytes starting at `offset`, or raise.
+
+        Asks DSM for an HTTP Range. If DSM ignores the header (plain 200), the
+        stream is read from the start, the prefix discarded and the connection
+        closed as soon as the wanted bytes are in hand. Either way the byte
+        count is checked; a short read is an error, never a smaller chunk.
+        """
+        if length == 0:
+            return b""
+        end = offset + length - 1
+        response = self._open_download(
+            formatted_path,
+            byte_range=(offset, end),
+            timeout=self._transfer_timeout(offset + length),
+        )
+        try:
+            skip = 0
+            status = getattr(response, "status_code", 200)
+            if status == 206:
+                match = _CONTENT_RANGE_RE.match(response.headers.get("Content-Range", "").strip())
+                if not match or int(match.group(1)) != offset or int(match.group(2)) != end:
+                    raise IOError(
+                        "NAS answered the range request with an unexpected Content-Range: "
+                        f"{response.headers.get('Content-Range')!r}"
+                    )
+                if match.group(3) != "*" and int(match.group(3)) != total_size:
+                    raise IOError(
+                        f"File size changed during read: expected {total_size}, NAS reports {match.group(3)}"
+                    )
+            else:
+                skip = offset
+
+            out = bytearray()
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                if not chunk:
+                    continue
+                if skip:
+                    if len(chunk) <= skip:
+                        skip -= len(chunk)
+                        continue
+                    chunk = chunk[skip:]
+                    skip = 0
+                out.extend(chunk)
+                if len(out) >= length:
+                    break
+        finally:
+            response.close()
+
+        if len(out) < length:
+            raise IOError(
+                f"Short read at offset {offset}: expected {length} bytes, got {len(out)}"
+            )
+        return bytes(out[:length])
+
+    def file_sha256(self, path: str, info: Optional[Dict[str, Any]] = None) -> str:
+        """sha256 of the whole file, streamed and cached by size and mtime."""
+        formatted_path = self._format_path(path)
+        info = info or self._regular_file_info(formatted_path)
+        size = info["size"]
+        if size > self.MAX_CHUNKED_FILE_BYTES:
+            raise ValueError(
+                f"File is {size} bytes; whole-file sha256 is limited to {self.MAX_CHUNKED_FILE_BYTES}"
+            )
+        key = (self.base_url, formatted_path, size, info.get("modified"))
+        with _FILE_SHA256_CACHE_LOCK:
+            cached = _FILE_SHA256_CACHE.get(key)
+            if cached is not None:
+                _FILE_SHA256_CACHE.move_to_end(key)
+                return cached
+
+        digest = hashlib.sha256()
+        received = 0
+        response = self._open_download(formatted_path, timeout=self._transfer_timeout(size))
+        try:
+            for chunk in response.iter_content(chunk_size=256 * 1024):
+                if not chunk:
+                    continue
+                received += len(chunk)
+                if received > size:
+                    raise IOError(f"File grew while hashing: more than {size} bytes received")
+                digest.update(chunk)
+        finally:
+            response.close()
+        if received != size:
+            raise IOError(f"Hashing read {received} bytes, expected {size}")
+
+        value = digest.hexdigest()
+        # Only cache when the key is meaningful (DSM returned an mtime).
+        if info.get("modified") is not None:
+            with _FILE_SHA256_CACHE_LOCK:
+                _FILE_SHA256_CACHE[key] = value
+                _FILE_SHA256_CACHE.move_to_end(key)
+                while len(_FILE_SHA256_CACHE) > _FILE_SHA256_CACHE_MAX:
+                    _FILE_SHA256_CACHE.popitem(last=False)
+        return value
+
+    def read_file_chunk(
+        self,
+        path: str,
+        offset: int = 0,
+        length: int = DEFAULT_CHUNK_BYTES,
+        include_file_sha256: bool = True,
+    ) -> Dict[str, Any]:
+        """Read `length` bytes at `offset` as base64, with integrity metadata.
+
+        The result names the whole-file size, a `file_version` (size + mtime)
+        that changes when the file changes, the sha256 of this chunk and, unless
+        disabled, of the whole file, so a caller can reassemble and verify.
+        """
+        formatted_path = self._format_path(path)
+        self._check_critical_path(formatted_path)
+        for name, value in (("offset", offset), ("length", length)):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer")
+        if offset < 0:
+            raise ValueError("offset must be >= 0")
+        if length <= 0:
+            raise ValueError("length must be a positive integer")
+        if length > self.MAX_CHUNK_BYTES:
+            raise ValueError(f"length cannot exceed {self.MAX_CHUNK_BYTES}")
+
+        info = self._regular_file_info(formatted_path)
+        total_size = info["size"]
+        if total_size > self.MAX_CHUNKED_FILE_BYTES:
+            raise ValueError(
+                f"File is {total_size} bytes; chunked reads are limited to {self.MAX_CHUNKED_FILE_BYTES}"
+            )
+        if offset > total_size:
+            raise ValueError(f"offset {offset} is beyond the end of the file ({total_size} bytes)")
+
+        want = min(length, total_size - offset)
+        raw = self._read_range(formatted_path, offset, want, total_size)
+        end = offset + len(raw)
+        eof = end >= total_size
+
+        result: Dict[str, Any] = {
+            "path": formatted_path,
+            "encoding": "base64",
+            "mime_type": mimetypes.guess_type(formatted_path)[0] or "application/octet-stream",
+            "total_size": total_size,
+            "file_version": f"{total_size}:{info.get('modified')}",
+            "offset": offset,
+            "length": len(raw),
+            "next_offset": None if eof else end,
+            "eof": eof,
+            "chunk_sha256": hashlib.sha256(raw).hexdigest(),
+        }
+        if include_file_sha256:
+            result["file_sha256"] = self.file_sha256(formatted_path, info)
+        result["content"] = base64.b64encode(raw).decode("ascii")
+        return result
+
+    # ------------------------------------------------------------------
+    # Upload of a locally assembled file (used by chunked uploads)
+    # ------------------------------------------------------------------
+
+    def upload_verified_file(
+        self,
+        local_path: str,
+        path: str,
+        expected_size: int,
+        expected_sha256: str,
+        overwrite: bool = False,
+        verify_remote_sha256: bool = True,
+    ) -> Dict[str, Any]:
+        """Upload `local_path` to `path`, then check size (and sha256) on the NAS."""
+        formatted_path = self._format_path(path)
+        if not formatted_path or formatted_path == "/":
+            raise ValueError("Invalid file path")
+        directory = os.path.dirname(formatted_path)
+        filename = os.path.basename(formatted_path)
+        if not filename:
+            raise ValueError("Invalid filename")
+        if not overwrite and self._path_exists(formatted_path):
+            raise FileExistsError(f"Destination path already exists: {formatted_path}")
+
+        media_type = mimetypes.guess_type(formatted_path)[0] or "application/octet-stream"
+        self._upload_local_file(local_path, directory, filename, overwrite, media_type, expected_size)
+
+        info = self._regular_file_info(formatted_path)
+        if info["size"] != expected_size:
+            raise IOError(
+                f"Uploaded file has {info['size']} bytes on the NAS, expected {expected_size}"
+            )
+        result: Dict[str, Any] = {
+            "success": True,
+            "path": formatted_path,
+            "size": info["size"],
+            "sha256": expected_sha256,
+            "remote_size_verified": True,
+            "remote_sha256_verified": False,
+        }
+        if verify_remote_sha256:
+            remote = self.file_sha256(formatted_path, info)
+            if remote != expected_sha256:
+                raise IOError(
+                    f"sha256 on the NAS ({remote}) differs from the uploaded data ({expected_sha256})"
+                )
+            result["remote_sha256_verified"] = True
+        result["message"] = f"Uploaded and verified {formatted_path}"
+        return result
+
+    # ------------------------------------------------------------------
+    # Temporary download links (FileStation Sharing)
+    # ------------------------------------------------------------------
+
+    def create_sharing_link(self, path: str, date_expired: str) -> Dict[str, Any]:
+        """Create a FileStation sharing link for one regular file.
+
+        DSM's Sharing API only takes an expiry *date* (YYYY-MM-DD); finer-grained
+        expiry is the caller's job (see delete_sharing_link).
+        """
+        formatted_path = self._format_path(path)
+        self._check_critical_path(formatted_path)
+        info = self._regular_file_info(formatted_path)
+        data = self._make_request(
+            "SYNO.FileStation.Sharing",
+            "3",
+            "create",
+            use_post=True,
+            path=json.dumps([formatted_path]),
+            date_expired=date_expired,
+        )
+        links = data.get("links") or []
+        if not links or not links[0].get("url"):
+            raise Exception("NAS did not return a sharing link")
+        link = links[0]
+        if link.get("error"):
+            raise Exception(f"Synology API error: {link['error']}")
+        return {
+            "id": link.get("id"),
+            "url": link.get("url"),
+            "path": formatted_path,
+            "size": info["size"],
+            "date_expired": link.get("date_expired", date_expired),
+        }
+
+    def delete_sharing_link(self, link_id: str) -> Dict[str, Any]:
+        """Delete a sharing link by id (the file itself is untouched)."""
+        if not isinstance(link_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", link_id):
+            raise ValueError("Invalid sharing link id")
+        self._make_request("SYNO.FileStation.Sharing", "3", "delete", use_post=True, id=link_id)
+        return {"success": True, "id": link_id}
 
     def _is_directory(self, path: str) -> bool:
         """True if `path` exists and is a directory."""

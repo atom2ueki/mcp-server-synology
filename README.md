@@ -411,6 +411,8 @@ MCP_FILESTATION_WRITE_PATHS=/volume1/media,/volume1/backups
 
 It applies to `create_directory`, `create_file`, `copy_file`, `move_file`, `rename_file` and `delete`; with file copies only the destination is checked, while a move checks both ends because removing the source is a write too. A structurally valid path outside the list fails with `path_outside_roots` before any NAS call. Roots are canonicalized at startup and a malformed entry aborts startup rather than silently widening access; leaving the setting empty keeps today's behaviour. Independently of the list, a write whose target is a share, volume or filesystem root is always refused.
 
+`/homes` is a protected write prefix because it holds every user's home. A DSM account that may only write in one home (for example a dedicated MCP user with an ACL on `/homes/alice`) can name that home as a write path: `MCP_FILESTATION_WRITE_PATHS=/homes/alice` admits writes strictly inside `/homes/alice`, while the home folder itself, other homes and `delete` under `/homes` stay refused.
+
 ### Least privilege: tool profiles
 
 `MCP_TOOL_PROFILE` decides which tools exist at all: `full` (default), `no_destructive` (read-only + additive only) or `read_only`. Filtering happens at registration, so a withheld tool is not listed and cannot be called — stronger than a client-side deny list, and useful when an agent should monitor a NAS without changing it. The startup log names the profile and the number of withheld tools. Session tools (`synology_login`/`synology_logout`) stay available in every profile: they change no NAS data and are the only way to read anything when auto-login is off.
@@ -457,6 +459,12 @@ The same settings can live in `settings.json` under `server.audit` (`enabled`, `
   - `path` (required): File path starting with `/`
   - `encoding` (optional): `text` (default) or `base64`
   - `max_bytes` (optional): Maximum raw bytes to read (default 1 MiB, hard limit 8 MiB)
+- **`read_file_chunk`** - Read one base64 piece of a file, for files that do not fit one tool result
+  - `path` (required): File path starting with `/`
+  - `offset` (optional): Byte offset (default 0)
+  - `length` (optional): Bytes to read (default 16 KiB, maximum 1 MiB)
+  - `include_file_sha256` (optional): Include the whole-file sha256 (default true, cached per file version)
+  - Returns `total_size`, `next_offset`/`eof`, `chunk_sha256`, `file_sha256`, `file_version` and `content`. Loop with `offset=next_offset` until `eof`, then compare the sha256 of the joined bytes with `file_sha256`. A short read is an error, never a silently smaller chunk.
 - **`search_files`** - Recursively search for files and folders by name
   - `path` (required): Search directory
   - `pattern` (required): Case-insensitive substring of the name (e.g., `invoice`, `.pdf`). Wildcards are not special — DSM matches `report` and `*report*` identically.
@@ -465,6 +473,13 @@ The same settings can live in `settings.json` under `server.audit` (`enabled`, `
   - `content` (optional): File content (default: empty string)
   - `overwrite` (optional): Overwrite existing files (default: false)
   - `encoding` (optional): `text` (default) or strict `base64`; decoded content is limited to 8 MiB
+- **`chunked_upload_start`** / **`chunked_upload_append`** / **`chunked_upload_finish`** / **`chunked_upload_abort`** - Upload a file in base64 pieces (up to 64 MiB)
+  - `start`: `path`, `total_size`, `sha256` (of the whole file), optional `overwrite`; returns `upload_id`
+  - `append`: `upload_id`, `chunk_index` (0, 1, 2, ... in order), `content` (base64, 16 KiB recommended), optional `chunk_sha256`. Re-sending the last accepted chunk unchanged is a safe retry.
+  - `finish`: `upload_id`, `path` (same as at start), optional `verify_remote_sha256` (default true). Checks byte count and sha256, uploads once, then checks size and sha256 on the NAS.
+  - Chunks are staged in a private temp file in the server process; nothing reaches the NAS before `finish`. Idle uploads expire after one hour.
+- **`create_download_link`** / **`revoke_download_link`** - Temporary public HTTPS link for one file (FileStation Sharing)
+  - `path` (required), `ttl_minutes` (optional, default 15). The server revokes the link after the TTL; DSM's expiry date (day granularity) is set as a backstop in case the server restarts first. Anyone holding the URL can download the file until then.
 - **`create_directory`** - Create new directories
   - `folder_path` (required): Parent directory path starting with `/`
   - `name` (required): New directory name

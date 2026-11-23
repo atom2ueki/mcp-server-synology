@@ -6,6 +6,7 @@ import json
 import logging
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from typing import Callable, Dict, Optional
@@ -30,6 +31,7 @@ from confirm import ConfirmationError, ConfirmationTokens, load_secret
 from container import SynologyContainer
 from downloadstation import SynologyDownloadStation
 from filestation import SynologyFileStation
+from filestation.chunked_upload import ChunkedUploadError, ChunkedUploadStore
 from health import SynologyHealth
 from iscsi import SynologyISCSI
 from iscsi.synology_iscsi import _uuid_list
@@ -164,6 +166,12 @@ class SynologyMCPServer:
         self.sessions: Dict[str, str] = {}  # base_url -> session_id
         self.syno_tokens: Dict[str, str] = {}  # base_url -> SynoToken (CSRF, DSM 7.3.2+)
         self.filestation_instances: Dict[str, SynologyFileStation] = {}
+        # Chunked uploads outlive a FileStation instance (relogin replaces it),
+        # so their staging state lives on the server.
+        self.chunked_uploads = ChunkedUploadStore()
+        # link_id -> (base_url, Timer) for download links awaiting auto-revoke.
+        self._download_link_timers: Dict[str, tuple] = {}
+        self._download_link_lock = threading.Lock()
         self.downloadstation_instances: Dict[str, SynologyDownloadStation] = {}
         self.health_instances: Dict[str, SynologyHealth] = {}
         self.container_instances: Dict[str, SynologyContainer] = {}
@@ -1491,6 +1499,165 @@ class SynologyMCPServer:
                 type="text", text=f"Create file result: {json.dumps(result, indent=2)}"
             )
         ]
+
+    @staticmethod
+    def _json_result(payload: dict) -> list[types.TextContent]:
+        return [types.TextContent(type="text", text=json.dumps(payload, indent=2))]
+
+    async def _handle_read_file_chunk(self, arguments: dict) -> list[types.TextContent]:
+        """Read one base64 chunk of a file with size and sha256 metadata."""
+        _, filestation = await self._filestation_for(arguments)
+        try:
+            result = await asyncio.to_thread(
+                filestation.read_file_chunk,
+                arguments["path"],
+                arguments.get("offset", 0),
+                arguments.get("length", SynologyFileStation.DEFAULT_CHUNK_BYTES),
+                arguments.get("include_file_sha256", True),
+            )
+        except (ValueError, IOError) as exc:
+            raise tool_failure("chunk_read_failed", str(exc)) from exc
+        return self._json_result(result)
+
+    async def _handle_chunked_upload_start(self, arguments: dict) -> list[types.TextContent]:
+        """Open a chunked upload session for an admitted destination path."""
+        base_url = await self._base_url_for(arguments)
+        path = self._admit_write_args("create_file", arguments, base_url)["path"]
+        overwrite = bool(arguments.get("overwrite", False))
+        if not overwrite:
+            _, filestation = await self._filestation_for(arguments, base_url)
+            if await asyncio.to_thread(filestation._path_exists, path):
+                raise tool_failure(
+                    "destination_exists",
+                    f"Destination path already exists: {path} (pass overwrite=true to replace it)",
+                )
+        try:
+            result = self.chunked_uploads.start(
+                base_url, path, arguments["total_size"], arguments["sha256"], overwrite
+            )
+        except ChunkedUploadError as exc:
+            raise tool_failure("chunked_upload_invalid", str(exc)) from exc
+        return self._json_result(result)
+
+    async def _handle_chunked_upload_append(self, arguments: dict) -> list[types.TextContent]:
+        """Append one decoded chunk to a staged upload."""
+        try:
+            result = await asyncio.to_thread(
+                self.chunked_uploads.append,
+                arguments["upload_id"],
+                arguments["chunk_index"],
+                arguments["content"],
+                arguments.get("chunk_sha256"),
+            )
+        except ChunkedUploadError as exc:
+            raise tool_failure("chunked_upload_invalid", str(exc)) from exc
+        return self._json_result(result)
+
+    async def _handle_chunked_upload_finish(self, arguments: dict) -> list[types.TextContent]:
+        """Verify a staged upload, push it to the NAS and verify it there."""
+        try:
+            session = self.chunked_uploads.get(arguments["upload_id"])
+        except ChunkedUploadError as exc:
+            raise tool_failure("chunked_upload_invalid", str(exc)) from exc
+        base_url = await self._base_url_for(arguments)
+        path = self._admit_write_args("create_file", {"path": arguments["path"]}, base_url)["path"]
+        if base_url.rstrip("/") != session.base_url.rstrip("/") or path != session.path:
+            raise tool_failure(
+                "chunked_upload_mismatch",
+                f"upload_id belongs to {session.path} on {session.base_url}, not {path}",
+            )
+        try:
+            self.chunked_uploads.verify_complete(session)
+        except ChunkedUploadError as exc:
+            if "sha256 mismatch" in str(exc):
+                self.chunked_uploads.discard(session.upload_id)
+            raise tool_failure("chunked_upload_unverified", str(exc)) from exc
+
+        _, filestation = await self._filestation_for(arguments, base_url)
+        try:
+            result = await asyncio.to_thread(
+                filestation.upload_verified_file,
+                session.staging_path,
+                session.path,
+                session.total_size,
+                session.sha256,
+                session.overwrite,
+                arguments.get("verify_remote_sha256", True),
+            )
+        except FileExistsError as exc:
+            raise tool_failure("destination_exists", str(exc)) from exc
+        except (ValueError, IOError) as exc:
+            # Staged data is still intact: finish can be retried (with an
+            # upload that declared overwrite=true if a bad copy now exists).
+            raise tool_failure("chunked_upload_failed", f"{exc} (staged data kept; retry finish or abort)") from exc
+        self.chunked_uploads.discard(session.upload_id)
+        result["upload_id"] = session.upload_id
+        return self._json_result(result)
+
+    async def _handle_chunked_upload_abort(self, arguments: dict) -> list[types.TextContent]:
+        try:
+            return self._json_result(self.chunked_uploads.abort(arguments["upload_id"]))
+        except ChunkedUploadError as exc:
+            raise tool_failure("chunked_upload_invalid", str(exc)) from exc
+
+    DOWNLOAD_LINK_DEFAULT_TTL_MINUTES = 15
+
+    def _schedule_link_revoke(self, base_url: str, link_id: str, seconds: float) -> None:
+        def revoke() -> None:
+            with self._download_link_lock:
+                self._download_link_timers.pop(link_id, None)
+            try:
+                self._get_filestation(base_url).delete_sharing_link(link_id)
+                logger.info("Revoked download link %s after its TTL", link_id)
+            except Exception as exc:  # the DSM expiry date remains as a backstop
+                logger.warning("Could not auto-revoke download link %s: %s", link_id, exc)
+
+        timer = threading.Timer(seconds, revoke)
+        timer.daemon = True
+        with self._download_link_lock:
+            self._download_link_timers[link_id] = (base_url, timer)
+        timer.start()
+
+    async def _handle_create_download_link(self, arguments: dict) -> list[types.TextContent]:
+        """Create a FileStation sharing link that the server revokes after a TTL."""
+        ttl = arguments.get("ttl_minutes", self.DOWNLOAD_LINK_DEFAULT_TTL_MINUTES)
+        if isinstance(ttl, bool) or not isinstance(ttl, int) or not 1 <= ttl <= 1440:
+            raise tool_failure("invalid_argument", "ttl_minutes must be an integer from 1 to 1440")
+        base_url, filestation = await self._filestation_for(arguments)
+        now = datetime.now(timezone.utc)
+        # DSM only takes a date. The day after the TTL ends is the earliest
+        # date that cannot cut the link off early in any NAS time zone.
+        date_expired = (now + timedelta(minutes=ttl, days=1)).strftime("%Y-%m-%d")
+        try:
+            link = await asyncio.to_thread(
+                filestation.create_sharing_link, arguments["path"], date_expired
+            )
+        except (ValueError, IOError) as exc:
+            raise tool_failure("download_link_failed", str(exc)) from exc
+        if link.get("id"):
+            self._schedule_link_revoke(base_url, link["id"], ttl * 60)
+        link.update(
+            {
+                "revoke_at": (now + timedelta(minutes=ttl)).isoformat(timespec="seconds"),
+                "note": "Public link: anyone with the URL can download until revoke_at. "
+                "Auto-revoke runs in this server process; date_expired on the NAS is the "
+                "backstop if the server restarts first.",
+            }
+        )
+        return self._json_result(link)
+
+    async def _handle_revoke_download_link(self, arguments: dict) -> list[types.TextContent]:
+        link_id = arguments["link_id"]
+        base_url, filestation = await self._filestation_for(arguments)
+        with self._download_link_lock:
+            entry = self._download_link_timers.pop(link_id, None)
+        if entry is not None:
+            entry[1].cancel()
+        try:
+            result = await asyncio.to_thread(filestation.delete_sharing_link, link_id)
+        except ValueError as exc:
+            raise tool_failure("invalid_argument", str(exc)) from exc
+        return self._json_result(result)
 
     async def _handle_create_directory(self, arguments: dict) -> list[types.TextContent]:
         """Handle creating a new directory on the Synology NAS."""

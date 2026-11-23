@@ -4,7 +4,7 @@ Declarative tool catalog: description, JSON schema, handler and MCP safety
 annotations live on one object, so a tool cannot ship without a classification.
 """
 
-from tools._common import ADDITIVE, DESTRUCTIVE, READ_ONLY, ToolSpec
+from tools._common import ADDITIVE, DESTRUCTIVE, READ_ONLY, ToolSpec, nas_required
 
 TOOLS = (
     ToolSpec(
@@ -137,6 +137,182 @@ TOOLS = (
         },
         handler="_handle_get_file_content",
         annotations=READ_ONLY,
+    ),
+    ToolSpec(
+        name="read_file_chunk",
+        description=(
+            "Read one piece of a (binary) file as base64: `length` bytes starting at "
+            "`offset`. Returns total_size, next_offset/eof, chunk_sha256, the sha256 of the "
+            "whole file and a file_version that changes if the file changes. Use this for "
+            "DOCX/PDF/XLSX and other files too large for one get_file_content call: loop "
+            "with offset=next_offset until eof, then check sha256 of the joined bytes "
+            "against file_sha256. The default 16 KiB chunk stays below typical MCP gateway "
+            "output budgets."
+        ),
+        schema=nas_required(
+            {
+                "path": {"type": "string", "description": "File path (must start with /)"},
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Byte offset to start reading at (default: 0)",
+                },
+                "length": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1048576,
+                    "description": "Bytes to read (default: 16384; maximum: 1048576). "
+                    "The last chunk may be shorter.",
+                },
+                "include_file_sha256": {
+                    "type": "boolean",
+                    "description": "Include the whole-file sha256 (default: true; computed "
+                    "once per file version and cached)",
+                },
+            },
+            ["path"],
+        ),
+        handler="_handle_read_file_chunk",
+        annotations=READ_ONLY,
+    ),
+    ToolSpec(
+        name="chunked_upload_start",
+        description=(
+            "Begin a chunked upload of a (binary) file to the NAS, for files too large for "
+            "one create_file call. Declare the final path, total byte count and sha256 of the "
+            "whole file. Then send the pieces with chunked_upload_append (chunk_index 0, 1, "
+            "2, ... in order, base64, 16 KiB recommended) and call chunked_upload_finish. "
+            "Nothing is written to the NAS before finish. Limit: 64 MiB per file."
+        ),
+        schema=nas_required(
+            {
+                "path": {
+                    "type": "string",
+                    "description": "Full destination path on the NAS (must start with /)",
+                },
+                "total_size": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 67108864,
+                    "description": "Exact size of the whole file in bytes",
+                },
+                "sha256": {
+                    "type": "string",
+                    "description": "Lower-case hex sha256 of the whole file",
+                },
+                "overwrite": {
+                    "type": "boolean",
+                    "description": "Whether finish may overwrite an existing file (default: false)",
+                },
+            },
+            ["path", "total_size", "sha256"],
+        ),
+        handler="_handle_chunked_upload_start",
+        annotations=ADDITIVE,
+    ),
+    ToolSpec(
+        name="chunked_upload_append",
+        description=(
+            "Append the next base64 piece to a chunked upload started with "
+            "chunked_upload_start. chunk_index must be the next index in order; re-sending "
+            "the last accepted chunk unchanged is a safe no-op retry. Writes only to the "
+            "server's private staging file, not to the NAS."
+        ),
+        schema={
+            "type": "object",
+            "properties": {
+                "upload_id": {"type": "string", "description": "upload_id from chunked_upload_start"},
+                "chunk_index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "0-based index of this chunk",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Strict base64 of the chunk (at most 1048576 decoded bytes)",
+                },
+                "chunk_sha256": {
+                    "type": "string",
+                    "description": "Optional sha256 of the decoded chunk, checked on arrival",
+                },
+            },
+            "required": ["upload_id", "chunk_index", "content"],
+        },
+        handler="_handle_chunked_upload_append",
+        annotations=ADDITIVE,
+    ),
+    ToolSpec(
+        name="chunked_upload_finish",
+        description=(
+            "Finish a chunked upload: check that the received bytes match the declared size "
+            "and sha256, upload the file to the NAS in one piece, then confirm the size on "
+            "the NAS and (by default) re-read it to confirm the sha256. `path` must repeat "
+            "the destination given to chunked_upload_start."
+        ),
+        schema={
+            "type": "object",
+            "properties": {
+                "upload_id": {"type": "string", "description": "upload_id from chunked_upload_start"},
+                "path": {
+                    "type": "string",
+                    "description": "Destination path, identical to the one given at start",
+                },
+                "verify_remote_sha256": {
+                    "type": "boolean",
+                    "description": "Re-download the uploaded file and compare sha256 (default: true)",
+                },
+            },
+            "required": ["upload_id", "path"],
+        },
+        handler="_handle_chunked_upload_finish",
+        annotations=DESTRUCTIVE,
+    ),
+    ToolSpec(
+        name="chunked_upload_abort",
+        description="Abort a chunked upload and discard its staged data (nothing on the NAS changes)",
+        schema={
+            "type": "object",
+            "properties": {
+                "upload_id": {"type": "string", "description": "upload_id from chunked_upload_start"},
+            },
+            "required": ["upload_id"],
+        },
+        handler="_handle_chunked_upload_abort",
+        annotations=ADDITIVE,
+    ),
+    ToolSpec(
+        name="create_download_link",
+        description=(
+            "Create a temporary public HTTPS download link for one file (FileStation "
+            "Sharing), for files too large to move through tool calls. Anyone holding the "
+            "link can download the file until it is revoked: the server revokes it after "
+            "ttl_minutes (default 15), and DSM's own expiry date is set as a backstop. "
+            "Revoke early with revoke_download_link."
+        ),
+        schema=nas_required(
+            {
+                "path": {"type": "string", "description": "File path (must start with /)"},
+                "ttl_minutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1440,
+                    "description": "Minutes until the server revokes the link (default: 15)",
+                },
+            },
+            ["path"],
+        ),
+        handler="_handle_create_download_link",
+        annotations=DESTRUCTIVE,
+    ),
+    ToolSpec(
+        name="revoke_download_link",
+        description="Revoke a download link created with create_download_link (the file stays untouched)",
+        schema=nas_required(
+            {"link_id": {"type": "string", "description": "id returned by create_download_link"}},
+            ["link_id"],
+        ),
+        handler="_handle_revoke_download_link",
+        annotations=DESTRUCTIVE,
     ),
     ToolSpec(
         name="rename_file",
