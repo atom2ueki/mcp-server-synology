@@ -107,3 +107,37 @@ class TestProfiles:
         )
         assert "brand_new_tool" not in srv._tool_registry
         assert srv._withheld_tools == before + 1
+
+
+def test_no_destructive_refuses_an_escalated_additive_call(monkeypatch):
+    """A listed additive tool that turns destructive through its arguments is refused.
+
+    Registration filters on annotations, so an additive tool survives
+    `no_destructive`; `risk_for` then escalates it per call. Dispatch has to
+    apply the profile as well, or the profile's promise does not hold. No
+    shipped tool has that shape today, so the escalation is injected.
+    """
+    import asyncio
+
+    import tool_policy
+    from mcp_server import ToolFailureError
+    from tests.test_confirmation_flow import FakeContext
+
+    monkeypatch.setattr(tool_policy, "_OVERWRITE_TOOLS", frozenset({"escalating_additive"}))
+
+    async def reached(arguments):
+        return ["reached the handler"]
+
+    srv = server_for("no_destructive", monkeypatch)
+    srv._register_tool(
+        ToolSpec("escalating_additive", "d", {"type": "object"}, reached, ADDITIVE)
+    )
+    assert "escalating_additive" in srv._tool_registry  # additive: listed
+    with pytest.raises(ToolFailureError, match="does not allow"):
+        asyncio.run(
+            srv._dispatch_tool(
+                "escalating_additive",
+                {"path": "/media/a.bin", "overwrite": True},
+                FakeContext(),
+            )
+        )
