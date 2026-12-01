@@ -22,7 +22,7 @@ from filestation.synology_filestation import SynologyFileStation
 from mcp_server import SynologyMCPServer, ToolFailureError
 
 BASE_URL = "https://nas.example.com:5001"
-DOCX_PATH = "/homes/joel/Files/00 Temp/Bericht.docx"
+DOCX_PATH = "/homes/alice/Files/reports/report.docx"
 CHUNK = 16 * 1024
 
 
@@ -277,7 +277,7 @@ def server_with_nas(monkeypatch, tmp_path):
     import mcp_server
 
     monkeypatch.setattr(
-        type(mcp_server.config), "file_station_write_paths_for", lambda self, url: ("/homes/joel",)
+        type(mcp_server.config), "file_station_write_paths_for", lambda self, url: ("/homes/alice",)
     )
     return server, nas
 
@@ -403,7 +403,7 @@ def test_finish_path_must_match_start(server_with_nas):
     upload_id = start_upload(server, data=b"hello")
     append(server, upload_id, 0, b"hello")
     with pytest.raises(ToolFailureError, match="belongs to"):
-        call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": "/homes/joel/other.docx"})
+        call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": "/homes/alice/other.docx"})
     assert nas.files == {}
 
 
@@ -531,9 +531,9 @@ def test_invalid_base64_is_refused(tmp_path):
 
 def test_zero_byte_file_needs_no_chunks(server_with_nas):
     server, nas = server_with_nas
-    upload_id = start_upload(server, data=b"", path="/homes/joel/empty.txt")
-    call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": "/homes/joel/empty.txt"})
-    assert nas.files["/homes/joel/empty.txt"] == b""
+    upload_id = start_upload(server, data=b"", path="/homes/alice/empty.txt")
+    call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": "/homes/alice/empty.txt"})
+    assert nas.files["/homes/alice/empty.txt"] == b""
 
 
 # ---------------------------------------------------------------------------
