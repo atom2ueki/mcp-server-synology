@@ -98,6 +98,7 @@ class FakeNAS:
         return {"path": path, "type": "file", "size": len(self.files[path]), "modified": self.mtime}
 
     def get(self, url, params=None, headers=None, **kwargs):
+        assert params.get("mode") == "download"  # binary mode, never DSM's "open"
         path = params["path"]
         body = self.files[path]
         rng = (headers or {}).get("Range")
@@ -125,13 +126,6 @@ class FakeNAS:
         self.files[target] = data
         self.mtime += 1
         self.uploads.append((target, size))
-
-
-@pytest.fixture(autouse=True)
-def _clear_sha_cache():
-    fs_module._FILE_SHA256_CACHE.clear()
-    yield
-    fs_module._FILE_SHA256_CACHE.clear()
 
 
 def make_fs(monkeypatch, nas: FakeNAS) -> SynologyFileStation:
@@ -174,14 +168,16 @@ def test_55kb_docx_read_in_16kb_chunks_is_identical(monkeypatch, honor_range):
     expected_sha = hashlib.sha256(DOCX).hexdigest()
     assert data == DOCX
     assert hashlib.sha256(data).hexdigest() == expected_sha
-    assert {c["file_sha256"] for c in chunks} == {expected_sha}
+    # The whole-file sha256 comes with the last chunk only.
+    assert chunks[-1]["file_sha256"] == expected_sha
+    assert all("file_sha256" not in c for c in chunks[:-1])
     assert {c["total_size"] for c in chunks} == {len(DOCX)}
     assert len({c["file_version"] for c in chunks}) == 1
     assert len(chunks) == -(-len(DOCX) // CHUNK) == 4
     # Each result stays small: 16 KiB raw is < 22 000 base64 characters.
     assert max(len(c["content"]) for c in chunks) <= 4 * CHUNK // 3 + 4
     assert zipfile.ZipFile(io.BytesIO(data)).testzip() is None
-    # Whole-file hash computed once (one full download), then cached.
+    # Whole-file hash computed once, for the last chunk.
     assert sum(1 for _p, rng in nas.downloads if rng is None) == 1
     assert all(r.closed for r in nas.responses)
 
@@ -228,15 +224,55 @@ def test_wrong_content_range_is_rejected(monkeypatch):
         fs.read_file_chunk(DOCX_PATH, 0, CHUNK, include_file_sha256=False)
 
 
-def test_file_change_invalidates_cached_sha(monkeypatch):
+def test_file_change_during_read_is_an_error(monkeypatch):
     nas = FakeNAS({DOCX_PATH: DOCX})
     fs = make_fs(monkeypatch, nas)
-    first = fs.read_file_chunk(DOCX_PATH, 0, CHUNK)
-    nas.files[DOCX_PATH] = DOCX[::-1]
-    nas.mtime += 1
-    second = fs.read_file_chunk(DOCX_PATH, 0, CHUNK)
-    assert first["file_version"] != second["file_version"]
+    original_get = nas.get
+
+    def changing_get(*args, **kwargs):
+        response = original_get(*args, **kwargs)
+        nas.mtime += 1  # someone saves the file while we read
+        return response
+
+    monkeypatch.setattr(fs_module.requests, "get", changing_get)
+    with pytest.raises(IOError, match="File changed during the read"):
+        fs.read_file_chunk(DOCX_PATH, 0, CHUNK)
+
+
+def test_same_second_rewrite_is_never_served_from_a_cache(monkeypatch):
+    nas = FakeNAS({DOCX_PATH: DOCX})
+    fs = make_fs(monkeypatch, nas)
+    first = fs.read_file_chunk(DOCX_PATH, 0, CHUNK, include_file_sha256=True)
+    nas.files[DOCX_PATH] = DOCX[::-1]  # same size, same mtime second
+    second = fs.read_file_chunk(DOCX_PATH, 0, CHUNK, include_file_sha256=True)
+    assert first["file_sha256"] == hashlib.sha256(DOCX).hexdigest()
     assert second["file_sha256"] == hashlib.sha256(DOCX[::-1]).hexdigest()
+
+
+def test_json_file_is_read_as_bytes(monkeypatch):
+    body = b'{"report": true, "rows": [1, 2, 3]}'
+    nas = FakeNAS({"/homes/alice/data.json": body})
+    fs = make_fs(monkeypatch, nas)
+    original_get = nas.get
+
+    def json_typed_get(*args, **kwargs):
+        response = original_get(*args, **kwargs)
+        # In "open" mode DSM would label this application/json; in download mode
+        # it is octet-stream, which is what the fake returns after the assert.
+        return response
+
+    monkeypatch.setattr(fs_module.requests, "get", json_typed_get)
+    chunk = fs.read_file_chunk("/homes/alice/data.json")
+    assert base64.b64decode(chunk["content"]) == body
+    assert fs.get_file_content("/homes/alice/data.json") == body.decode()
+
+
+def test_oversize_hint_beyond_chunk_limit(monkeypatch):
+    nas = FakeNAS({DOCX_PATH: DOCX})
+    fs = make_fs(monkeypatch, nas)
+    monkeypatch.setattr(SynologyFileStation, "MAX_CHUNKED_FILE_BYTES", 1000)
+    with pytest.raises(ValueError, match="cannot be read in chunks"):
+        fs.get_file_content(DOCX_PATH, "base64", 9000)
 
 
 def test_offset_bounds(monkeypatch):
@@ -673,3 +709,166 @@ def test_tool_schemas_are_registered():
         "total_size",
         "sha256",
     ]
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups
+# ---------------------------------------------------------------------------
+
+
+def test_finish_schema_exposes_nas_selectors():
+    server = SynologyMCPServer()
+    tools = {tool.name: tool for tool in server._get_tool_definitions()}
+    props = tools["chunked_upload_finish"].input_schema["properties"]
+    assert "nas_name" in props and "base_url" in props
+    assert tools["chunked_upload_finish"].input_schema["required"] == ["upload_id", "path"]
+
+
+def test_finished_retry_is_bound_to_its_nas(server_with_nas, monkeypatch):
+    server, _ = server_with_nas
+    upload_id = start_upload(server, data=b"hello")
+    append(server, upload_id, 0, b"hello")
+    call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": DOCX_PATH})
+    monkeypatch.setattr(server, "_get_base_url", lambda args: "https://other-nas:5001")
+    with pytest.raises(ToolFailureError, match="finished for"):
+        call(server, "_handle_chunked_upload_finish", {"upload_id": upload_id, "path": DOCX_PATH})
+
+
+def test_abort_is_refused_while_finish_runs(server_with_nas):
+    server, _ = server_with_nas
+    upload_id = start_upload(server, data=b"hello")
+    append(server, upload_id, 0, b"hello")
+    session = server.chunked_uploads.get(upload_id)
+    server.chunked_uploads.begin_finish(session)
+    with pytest.raises(ToolFailureError, match="cannot be aborted"):
+        call(server, "_handle_chunked_upload_abort", {"upload_id": upload_id})
+    server.chunked_uploads.end_finish(session)
+
+
+def test_retry_after_failed_verification_only_verifies(server_with_nas, monkeypatch):
+    server, nas = server_with_nas
+    upload_id = start_upload(server)
+    for index, piece in enumerate(chunks_of(DOCX)):
+        append(server, upload_id, index, piece)
+    fs = server._get_filestation(BASE_URL)
+    real_verify = fs.verify_remote_file
+    calls = {"n": 0}
+
+    def flaky_verify(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise IOError("verification download timed out")
+        return real_verify(*args, **kwargs)
+
+    monkeypatch.setattr(fs, "verify_remote_file", flaky_verify)
+    args = {"upload_id": upload_id, "path": DOCX_PATH}
+    with pytest.raises(ToolFailureError, match="retry finish to verify again"):
+        call(server, "_handle_chunked_upload_finish", args)
+    done = call(server, "_handle_chunked_upload_finish", args)
+    assert done["remote_sha256_verified"] is True
+    assert len(nas.uploads) == 1  # never uploaded twice, no destination_exists
+
+
+def test_cancelled_request_keeps_the_finish_guard(server_with_nas, monkeypatch):
+    server, nas = server_with_nas
+    upload_id = start_upload(server, data=b"hello")
+    append(server, upload_id, 0, b"hello")
+    fs = server._get_filestation(BASE_URL)
+    import threading as _threading
+
+    gate = _threading.Event()
+    real_upload = fs.upload_file_only
+
+    def slow_upload(*args, **kwargs):
+        gate.wait(2)
+        return real_upload(*args, **kwargs)
+
+    monkeypatch.setattr(fs, "upload_file_only", slow_upload)
+    args = {"upload_id": upload_id, "path": DOCX_PATH}
+
+    async def scenario():
+        first = asyncio.create_task(server._handle_chunked_upload_finish(args))
+        await asyncio.sleep(0.05)
+        first.cancel()  # e.g. the gateway gave up
+        await asyncio.sleep(0.05)
+        with pytest.raises(ToolFailureError, match="already running"):
+            await server._handle_chunked_upload_finish(args)
+        gate.set()
+        for _ in range(100):
+            if server.chunked_uploads.finished_result(upload_id):
+                break
+            await asyncio.sleep(0.02)
+        return await server._handle_chunked_upload_finish(args)
+
+    result = json.loads(asyncio.run(scenario())[0].text)
+    assert result["already_finished"] is True
+    assert len(nas.uploads) == 1
+
+
+def test_failed_chunk_write_is_rolled_back(tmp_path, monkeypatch):
+    import builtins
+    import os
+
+    store = ChunkedUploadStore(str(tmp_path))
+    data = b"abcdef"
+    upload_id = store.start(BASE_URL, "/x/a", 6, hashlib.sha256(data).hexdigest())["upload_id"]
+    store.append(upload_id, 0, base64.b64encode(b"abc").decode())
+    session = store.get(upload_id)
+    real_fdopen = os.fdopen
+
+    class Failing:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+            return False
+
+        def write(self, raw):
+            self.handle.write(raw[:1])
+            self.handle.flush()
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fdopen", lambda fd, mode: Failing(real_fdopen(fd, mode)))
+    with pytest.raises(ChunkedUploadError, match="retry the same chunk"):
+        store.append(upload_id, 1, base64.b64encode(b"def").decode())
+    assert os.path.getsize(session.staging_path) == 3
+    monkeypatch.setattr(os, "fdopen", real_fdopen)
+    store.append(upload_id, 1, base64.b64encode(b"def").decode())
+    store.verify_complete(session)
+    assert builtins.open(session.staging_path, "rb").read() == data
+
+
+def test_store_close_removes_staging(tmp_path):
+    import os
+
+    staging = tmp_path / "staging"
+    store = ChunkedUploadStore(str(staging))
+    upload_id = store.start(BASE_URL, "/x/a", 3, hashlib.sha256(b"abc").hexdigest())["upload_id"]
+    store.append(upload_id, 0, "YWI=")
+    store.close()
+    assert not os.path.exists(staging)
+
+
+def test_failed_auto_revoke_retries_and_stays_tracked(link_server, monkeypatch):
+    server, calls = link_server
+    call(server, "_handle_create_download_link", {"path": DOCX_PATH})
+    fs = server._get_filestation(BASE_URL)
+    monkeypatch.setattr(fs, "delete_sharing_link", lambda link_id: (_ for _ in ()).throw(IOError("DSM down")))
+    FakeTimer.instances[-1].fn()  # TTL reached, DSM unreachable
+    assert "Abc123" in server._download_link_timers
+    assert FakeTimer.instances[-1].seconds == server.DOWNLOAD_LINK_RETRY_DELAYS[0]
+
+
+def test_failed_manual_revoke_keeps_tracking(link_server, monkeypatch):
+    server, _ = link_server
+    call(server, "_handle_create_download_link", {"path": DOCX_PATH})
+    timer = FakeTimer.instances[-1]
+    fs = server._get_filestation(BASE_URL)
+    monkeypatch.setattr(fs, "delete_sharing_link", lambda link_id: (_ for _ in ()).throw(IOError("timeout")))
+    with pytest.raises(ToolFailureError, match="still tracked"):
+        call(server, "_handle_revoke_download_link", {"link_id": "Abc123"})
+    assert "Abc123" in server._download_link_timers and not timer.cancelled

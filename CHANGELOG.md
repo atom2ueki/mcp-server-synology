@@ -4,8 +4,9 @@
 
 ### Added
 - **`read_file_chunk`** — reads `length` bytes (default 16 KiB, max 1 MiB) at `offset` as
-  base64 with `total_size`, `next_offset`/`eof`, `chunk_sha256`, the whole-file `file_sha256`
-  (cached per size+mtime) and a `file_version`. Uses an HTTP Range request and falls back to
+  base64 with `total_size`, `next_offset`/`eof`, `chunk_sha256`, a `file_version` and, on the
+  last chunk, the whole-file `file_sha256`. Metadata is re-checked after each read, so a file
+  that changes mid-read is an error. Uses an HTTP Range request and falls back to
   reading and discarding the prefix when DSM ignores the header. Short reads and unexpected
   `Content-Range` answers are errors. Lets clients behind a gateway with an output budget move
   binary files that one `get_file_content` result cannot carry intact.
@@ -27,7 +28,10 @@
 
 ### Changed
 - `get_file_content` over `max_bytes` now names `read_file_chunk` in its error.
-- Uploads and whole-file downloads use a size-scaled read timeout instead of a fixed 15 s.
+- Uploads and downloads (including `get_file_content`) use a size-scaled read timeout instead of
+  a fixed 15 s.
+- Downloads request DSM's binary mode (`mode=download`), so a `.json` file served as
+  `application/json` is no longer mistaken for a DSM error response.
 
 ## [1.9.0] - 2026-11-21
 

@@ -409,9 +409,9 @@ MCP_FILESTATION_WRITE_PATHS=/volume1/media,/volume1/backups
 }
 ```
 
-It applies to `create_directory`, `create_file`, `copy_file`, `move_file`, `rename_file` and `delete`; with file copies only the destination is checked, while a move checks both ends because removing the source is a write too. A structurally valid path outside the list fails with `path_outside_roots` before any NAS call. Roots are canonicalized at startup and a malformed entry aborts startup rather than silently widening access; leaving the setting empty keeps today's behaviour. Independently of the list, a write whose target is a share, volume or filesystem root is always refused.
+It applies to `create_directory`, `create_file`, `chunked_upload_start`/`chunked_upload_finish`, `copy_file`, `move_file`, `rename_file` and `delete`; with file copies only the destination is checked, while a move checks both ends because removing the source is a write too. A structurally valid path outside the list fails with `path_outside_roots` before any NAS call. Roots are canonicalized at startup and a malformed entry aborts startup rather than silently widening access; leaving the setting empty keeps today's behaviour. Independently of the list, a write whose target is a share, volume or filesystem root is always refused.
 
-`/homes` is a protected write prefix because it holds every user's home. A DSM account that may only write in one home (for example a dedicated MCP user with an ACL on `/homes/alice`) can name that home as a write path: `MCP_FILESTATION_WRITE_PATHS=/homes/alice` admits writes strictly inside `/homes/alice`, while the home folder itself, other homes and `delete` under `/homes` stay refused.
+`/homes` is a protected write prefix because it holds every user's home. A DSM account that may only write in one home (for example a dedicated MCP user with an ACL on `/homes/alice`) can name that home as a write path: `MCP_FILESTATION_WRITE_PATHS=/homes/alice` admits writes strictly inside `/homes/alice`, while the home folder itself, other homes and `delete` under `/homes` stay refused. This exception exists only below `/homes`; system prefixes such as `/etc` or `/var` stay refused even when a write path below them is configured.
 
 ### Least privilege: tool profiles
 
@@ -463,7 +463,7 @@ The same settings can live in `settings.json` under `server.audit` (`enabled`, `
   - `path` (required): File path starting with `/`
   - `offset` (optional): Byte offset (default 0)
   - `length` (optional): Bytes to read (default 16 KiB, maximum 1 MiB)
-  - `include_file_sha256` (optional): Include the whole-file sha256 (default true, cached per file version)
+  - `include_file_sha256` (optional): Include the whole-file sha256 (default: only on the last chunk, since it re-reads the file)
   - Returns `total_size`, `next_offset`/`eof`, `chunk_sha256`, `file_sha256`, `file_version` and `content`. Loop with `offset=next_offset` until `eof`, then compare the sha256 of the joined bytes with `file_sha256`. A short read is an error, never a silently smaller chunk.
   - Every chunk passes through the model's context (16 KiB ≈ 15k tokens), so chunked transfer suits files up to a few hundred KB. A gateway that compresses tool results must pass base64 through unchanged (MCPHub: `toolResultCompression.binaryPayloadMaxTokens`, or exclude the server).
 - **`search_files`** - Recursively search for files and folders by name
@@ -479,7 +479,7 @@ The same settings can live in `settings.json` under `server.audit` (`enabled`, `
   - `append`: `upload_id`, `chunk_index` (0, 1, 2, ... in order), `content` (base64, 16 KiB recommended), optional `chunk_sha256`. Re-sending the last accepted chunk unchanged is a safe retry.
   - `finish`: `upload_id`, `path` and `overwrite` (both as at start), optional `verify_remote_sha256` (default true). Checks byte count and sha256, uploads once, then checks size and sha256 on the NAS. Additive, and destructive (confirmation) with `overwrite: true`. A repeated finish after success returns the same result, so a lost response can be retried.
   - Chunks are staged in a private temp file in the server process; nothing reaches the NAS before `finish`. Idle uploads expire after one hour.
-- **`create_download_link`** / **`revoke_download_link`** - Temporary public HTTPS link for one file (FileStation Sharing). Off by default: listed only with `MCP_ENABLE_DOWNLOAD_LINKS=true`.
+- **`create_download_link`** / **`revoke_download_link`** - Temporary public link (scheme as DSM generates it) for one file (FileStation Sharing). Off by default: listed only with `MCP_ENABLE_DOWNLOAD_LINKS=true`.
   - `path` (required), `ttl_minutes` (optional, default 15). The server revokes the link after the TTL. DSM only takes an expiry date, set to the day after the TTL ends, so if the server restarts first the link can live up to about 48 hours. Anyone holding the URL can download the file until then.
   - A file that already has a sharing link is refused, so links made by people are never re-dated or revoked. `revoke_download_link` only accepts links this server run created.
 - **`create_directory`** - Create new directories

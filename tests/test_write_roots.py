@@ -283,3 +283,12 @@ class TestExplicitHomeRoot:
     def test_other_protected_prefixes_follow_the_same_rule(self):
         with pytest.raises(ValueError, match="protected"):
             validate_write_path("/etc/x", ("/media",))
+
+    def test_system_prefixes_stay_refused_with_explicit_roots(self):
+        for path, root in (("/etc/myapp/config", "/etc/myapp"), ("/var/lib/x/y", "/var/lib/x")):
+            with pytest.raises(ValueError, match="protected"):
+                validate_write_path(path, (root,))
+
+    def test_one_shot_iterable_roots_still_confine(self):
+        with pytest.raises(PathOutsideRootsError):
+            validate_write_path("/other/a.txt", iter(["/media"]))

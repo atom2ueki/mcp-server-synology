@@ -59,7 +59,7 @@ A gateway between client and server may compress or cut large tool results, so a
 - **Read:** `read_file_chunk(path, offset=0)` → keep calling with `offset=next_offset` until `eof: true`. Decode and join the `content` values, then check that sha256 of the joined bytes equals `file_sha256`. If `file_version` changes between chunks, the file changed: start over.
 - **Write:** compute size and sha256 locally, `chunked_upload_start(path, total_size, sha256)`, then `chunked_upload_append(upload_id, chunk_index, content)` for 0, 1, 2 … in order, then `chunked_upload_finish(upload_id, path)`. On a lost response, re-send the same chunk; it is accepted once.
 - **Size:** every chunk passes through the model's context (16 KiB ≈ 15k tokens). This is practical up to a few hundred KB; tell the user before moving more.
-- **Very large files:** `create_download_link(path)` (only if the operator enabled it) gives an HTTPS link that the server revokes after 15 minutes. It is public while it lives: only create one when the user asked for it.
+- **Very large files:** `create_download_link(path)` (only if the operator enabled it) gives a download link that the server revokes after 15 minutes. It is public while it lives: only create one when the user asked for it.
 - **Overwrite:** pass the same `overwrite` to `chunked_upload_finish` as to `chunked_upload_start`.
 
 ### Move vs. rename

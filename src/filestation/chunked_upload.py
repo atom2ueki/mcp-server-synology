@@ -46,6 +46,8 @@ class UploadSession:
     last_activity: float
     next_index: int = 0
     finishing: bool = False
+    # DSM accepted the upload; a retried finish only verifies, never re-uploads.
+    uploaded: bool = False
     received: int = 0
     last_chunk_sha256: Optional[str] = None
     hasher: Any = field(default_factory=hashlib.sha256)
@@ -80,14 +82,14 @@ class ChunkedUploadStore:
         self._clock = clock
         self._sessions: Dict[str, UploadSession] = {}
         # upload_id -> (finished_at, result), so a retried finish is idempotent.
-        self._finished: Dict[str, tuple] = {}
+        self._finished: Dict[str, tuple] = {}  # upload_id -> (time, base_url, result)
         self._lock = threading.Lock()
 
     # -- lifecycle ---------------------------------------------------------
 
     def _expire_locked(self) -> None:
         now = self._clock()
-        for upload_id, (finished_at, _result) in list(self._finished.items()):
+        for upload_id, (finished_at, _base, _result) in list(self._finished.items()):
             if now - finished_at > self.ttl_seconds:
                 del self._finished[upload_id]
         for upload_id, session in list(self._sessions.items()):
@@ -162,26 +164,46 @@ class ChunkedUploadStore:
         return session
 
     def abort(self, upload_id: str) -> Dict[str, Any]:
-        self.get(upload_id)
-        with self._lock:
-            self._drop_locked(upload_id)
+        session = self.get(upload_id)
+        with session.lock:
+            if session.finishing:
+                raise ChunkedUploadError(
+                    "finish is running for this upload_id and cannot be aborted; "
+                    "call finish again to get its result"
+                )
+            with self._lock:
+                self._drop_locked(upload_id)
         return {"success": True, "upload_id": upload_id, "aborted": True}
 
     def discard(self, upload_id: str) -> None:
         with self._lock:
             self._drop_locked(upload_id)
 
-    def mark_finished(self, upload_id: str, result: Dict[str, Any]) -> None:
+    def mark_finished(self, upload_id: str, base_url: str, result: Dict[str, Any]) -> None:
         """Drop the staged data and remember the result for retried finishes."""
         with self._lock:
             self._drop_locked(upload_id)
-            self._finished[upload_id] = (self._clock(), dict(result))
+            self._finished[upload_id] = (self._clock(), base_url.rstrip("/"), dict(result))
 
-    def finished_result(self, upload_id: str) -> Optional[Dict[str, Any]]:
+    def finished_result(self, upload_id: str) -> Optional[tuple]:
+        """(base_url, result) of a finished upload, or None."""
         with self._lock:
             self._expire_locked()
             entry = self._finished.get(upload_id) if isinstance(upload_id, str) else None
-        return dict(entry[1]) if entry else None
+        return (entry[1], dict(entry[2])) if entry else None
+
+    def close(self) -> None:
+        """Remove every staging file and the staging directory (server shutdown)."""
+        with self._lock:
+            for upload_id in list(self._sessions):
+                self._drop_locked(upload_id)
+            self._finished.clear()
+        try:
+            for name in os.listdir(self._dir):
+                os.unlink(os.path.join(self._dir, name))
+            os.rmdir(self._dir)
+        except FileNotFoundError:
+            pass
 
     # -- chunks ------------------------------------------------------------
 
@@ -244,8 +266,23 @@ class ChunkedUploadStore:
                 raise ChunkedUploadError(
                     "Unknown or expired upload_id; start a new upload with chunked_upload_start"
                 ) from exc
-            with os.fdopen(fd, "ab") as handle:
-                handle.write(raw)
+            try:
+                with os.fdopen(fd, "ab") as handle:
+                    handle.write(raw)
+            except OSError as exc:
+                # Roll a partly written chunk back so a retry appends cleanly.
+                try:
+                    os.truncate(session.staging_path, session.received)
+                except OSError:
+                    with self._lock:
+                        self._drop_locked(upload_id)
+                    raise ChunkedUploadError(
+                        f"Could not write chunk {chunk_index} and could not roll back ({exc}); "
+                        "the upload was discarded, start again"
+                    ) from exc
+                raise ChunkedUploadError(
+                    f"Could not write chunk {chunk_index} ({exc}); retry the same chunk"
+                ) from exc
             session.hasher.update(raw)
             session.received += len(raw)
             session.next_index += 1

@@ -10,10 +10,8 @@ import os
 import posixpath
 import re
 import tempfile
-import threading
 import time
 import unicodedata
-from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -21,13 +19,6 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-# Whole-file sha256 by (base_url, path, size, mtime). A chunked read of a 20 MB
-# file in 16 KiB pieces calls read_file_chunk ~1300 times; hashing the whole
-# file on every call would download it ~1300 times. The key includes size and
-# mtime, so an edited file gets a fresh hash.
-_FILE_SHA256_CACHE: "OrderedDict[tuple, str]" = OrderedDict()
-_FILE_SHA256_CACHE_MAX = 64
-_FILE_SHA256_CACHE_LOCK = threading.Lock()
 _CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
 
 
@@ -919,9 +910,15 @@ class SynologyFileStation:
         if not isinstance(expected_size, int) or expected_size < 0:
             raise ValueError("FileStation returned an invalid file size")
         if expected_size > max_bytes:
+            if expected_size <= self.MAX_CHUNKED_FILE_BYTES:
+                hint = "Read it in pieces with read_file_chunk (offset/length) instead."
+            else:
+                hint = (
+                    f"Files above {self.MAX_CHUNKED_FILE_BYTES} bytes cannot be read in chunks "
+                    "either; create_download_link (if enabled) is the alternative."
+                )
             raise ValueError(
-                f"File is {expected_size} bytes, exceeding max_bytes={max_bytes}. "
-                "Read it in pieces with read_file_chunk (offset/length) instead."
+                f"File is {expected_size} bytes, exceeding max_bytes={max_bytes}. {hint}"
             )
 
         # Use the download API and consume raw bytes. response.text is lossy for
@@ -934,12 +931,16 @@ class SynologyFileStation:
                 "version": "2",
                 "method": "download",
                 "path": formatted_path,
+                # Binary mode: DSM answers with application/octet-stream instead of
+                # the file's own MIME type, so a .json file is not mistaken for a
+                # DSM error response.
+                "mode": "download",
                 "_sid": self.session_id,
             },
             headers=download_headers,
             verify=self.verify_ssl,
             stream=True,
-            timeout=15,
+            timeout=(15, self._transfer_timeout(expected_size)),
         )
         try:
             response.raise_for_status()
@@ -1016,6 +1017,7 @@ class SynologyFileStation:
                 "version": "2",
                 "method": "download",
                 "path": formatted_path,
+                "mode": "download",
                 "_sid": self.session_id,
             },
             headers=headers or None,
@@ -1090,10 +1092,25 @@ class SynologyFileStation:
             )
         return bytes(out[:length])
 
-    def file_sha256(
-        self, path: str, info: Optional[Dict[str, Any]] = None, *, use_cache: bool = True
-    ) -> str:
-        """sha256 of the whole file, streamed and cached by size and mtime."""
+    @staticmethod
+    def _version(info: Dict[str, Any]) -> str:
+        return f"{info['size']}:{info.get('modified')}"
+
+    def _assert_unchanged(self, formatted_path: str, before: Dict[str, Any]) -> None:
+        """Raise if size or mtime changed since `before` was read."""
+        after = self._regular_file_info(formatted_path)
+        if self._version(after) != self._version(before):
+            raise IOError(
+                f"File changed during the read ({self._version(before)} -> "
+                f"{self._version(after)}); start the read again from offset 0"
+            )
+
+    def file_sha256(self, path: str, info: Optional[Dict[str, Any]] = None) -> str:
+        """sha256 of the whole file, streamed; fails if the file changes meanwhile.
+
+        Not cached: DSM reports mtime in whole seconds, so size + mtime cannot
+        tell two same-size writes within one second apart.
+        """
         formatted_path = self._format_path(path)
         info = info or self._regular_file_info(formatted_path)
         size = info["size"]
@@ -1101,13 +1118,6 @@ class SynologyFileStation:
             raise ValueError(
                 f"File is {size} bytes; whole-file sha256 is limited to {self.MAX_CHUNKED_FILE_BYTES}"
             )
-        key = (self.base_url, formatted_path, size, info.get("modified"))
-        with _FILE_SHA256_CACHE_LOCK:
-            cached = _FILE_SHA256_CACHE.get(key) if use_cache else None
-            if cached is not None:
-                _FILE_SHA256_CACHE.move_to_end(key)
-                return cached
-
         digest = hashlib.sha256()
         received = 0
         response = self._open_download(formatted_path, timeout=self._transfer_timeout(size))
@@ -1123,29 +1133,23 @@ class SynologyFileStation:
             response.close()
         if received != size:
             raise IOError(f"Hashing read {received} bytes, expected {size}")
-
-        value = digest.hexdigest()
-        # Only cache when the key is meaningful (DSM returned an mtime).
-        if info.get("modified") is not None:
-            with _FILE_SHA256_CACHE_LOCK:
-                _FILE_SHA256_CACHE[key] = value
-                _FILE_SHA256_CACHE.move_to_end(key)
-                while len(_FILE_SHA256_CACHE) > _FILE_SHA256_CACHE_MAX:
-                    _FILE_SHA256_CACHE.popitem(last=False)
-        return value
+        self._assert_unchanged(formatted_path, info)
+        return digest.hexdigest()
 
     def read_file_chunk(
         self,
         path: str,
         offset: int = 0,
         length: int = DEFAULT_CHUNK_BYTES,
-        include_file_sha256: bool = True,
+        include_file_sha256: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Read `length` bytes at `offset` as base64, with integrity metadata.
 
-        The result names the whole-file size, a `file_version` (size + mtime)
-        that changes when the file changes, the sha256 of this chunk and, unless
-        disabled, of the whole file, so a caller can reassemble and verify.
+        The result names the whole-file size, a `file_version` (size + mtime),
+        the sha256 of this chunk and, on the last chunk (or when asked with
+        include_file_sha256=true), the sha256 of the whole file, so a caller can
+        reassemble and verify. Metadata is checked again after the read, so a
+        file that changes mid-read is an error rather than mixed data.
         """
         formatted_path = self._format_path(path)
         self._check_critical_path(formatted_path)
@@ -1172,13 +1176,15 @@ class SynologyFileStation:
         raw = self._read_range(formatted_path, offset, want, total_size)
         end = offset + len(raw)
         eof = end >= total_size
+        if include_file_sha256 is None:
+            include_file_sha256 = eof
 
         result: Dict[str, Any] = {
             "path": formatted_path,
             "encoding": "base64",
             "mime_type": mimetypes.guess_type(formatted_path)[0] or "application/octet-stream",
             "total_size": total_size,
-            "file_version": f"{total_size}:{info.get('modified')}",
+            "file_version": self._version(info),
             "offset": offset,
             "length": len(raw),
             "next_offset": None if eof else end,
@@ -1186,7 +1192,10 @@ class SynologyFileStation:
             "chunk_sha256": hashlib.sha256(raw).hexdigest(),
         }
         if include_file_sha256:
+            # Hashing re-reads the file and then re-checks its metadata.
             result["file_sha256"] = self.file_sha256(formatted_path, info)
+        else:
+            self._assert_unchanged(formatted_path, info)
         result["content"] = base64.b64encode(raw).decode("ascii")
         return result
 
@@ -1194,16 +1203,10 @@ class SynologyFileStation:
     # Upload of a locally assembled file (used by chunked uploads)
     # ------------------------------------------------------------------
 
-    def upload_verified_file(
-        self,
-        local_path: str,
-        path: str,
-        expected_size: int,
-        expected_sha256: str,
-        overwrite: bool = False,
-        verify_remote_sha256: bool = True,
-    ) -> Dict[str, Any]:
-        """Upload `local_path` to `path`, then check size (and sha256) on the NAS."""
+    def upload_file_only(
+        self, local_path: str, path: str, size: int, overwrite: bool = False
+    ) -> str:
+        """Upload `local_path` to `path` without verifying; returns the canonical path."""
         formatted_path = self._format_path(path)
         if not formatted_path or formatted_path == "/":
             raise ValueError("Invalid file path")
@@ -1213,10 +1216,15 @@ class SynologyFileStation:
             raise ValueError("Invalid filename")
         if not overwrite and self._path_exists(formatted_path):
             raise FileExistsError(f"Destination path already exists: {formatted_path}")
-
         media_type = mimetypes.guess_type(formatted_path)[0] or "application/octet-stream"
-        self._upload_local_file(local_path, directory, filename, overwrite, media_type, expected_size)
+        self._upload_local_file(local_path, directory, filename, overwrite, media_type, size)
+        return formatted_path
 
+    def verify_remote_file(
+        self, path: str, expected_size: int, expected_sha256: str, verify_sha256: bool = True
+    ) -> Dict[str, Any]:
+        """Check size (and sha256) of a file on the NAS; raise on any mismatch."""
+        formatted_path = self._format_path(path)
         info = self._regular_file_info(formatted_path)
         if info["size"] != expected_size:
             raise IOError(
@@ -1230,9 +1238,8 @@ class SynologyFileStation:
             "remote_size_verified": True,
             "remote_sha256_verified": False,
         }
-        if verify_remote_sha256:
-            # Never trust the cache here: mtime has one-second resolution.
-            remote = self.file_sha256(formatted_path, info, use_cache=False)
+        if verify_sha256:
+            remote = self.file_sha256(formatted_path, info)
             if remote != expected_sha256:
                 raise IOError(
                     f"sha256 on the NAS ({remote}) differs from the uploaded data ({expected_sha256})"
@@ -1240,6 +1247,21 @@ class SynologyFileStation:
             result["remote_sha256_verified"] = True
         result["message"] = f"Uploaded and verified {formatted_path}"
         return result
+
+    def upload_verified_file(
+        self,
+        local_path: str,
+        path: str,
+        expected_size: int,
+        expected_sha256: str,
+        overwrite: bool = False,
+        verify_remote_sha256: bool = True,
+    ) -> Dict[str, Any]:
+        """Upload `local_path` to `path`, then check size (and sha256) on the NAS."""
+        formatted_path = self.upload_file_only(local_path, path, expected_size, overwrite)
+        return self.verify_remote_file(
+            formatted_path, expected_size, expected_sha256, verify_remote_sha256
+        )
 
     # ------------------------------------------------------------------
     # Temporary download links (FileStation Sharing)

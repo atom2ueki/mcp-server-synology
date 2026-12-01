@@ -1566,10 +1566,14 @@ class SynologyMCPServer:
         finished = self.chunked_uploads.finished_result(arguments["upload_id"])
         if finished is not None:
             # A retry after a lost response (e.g. a gateway timeout): the file
-            # is already on the NAS and verified.
-            if finished["path"] != path:
-                raise tool_failure("chunked_upload_mismatch", f"upload_id finished for {finished['path']}, not {path}")
-            return self._json_result({**finished, "already_finished": True})
+            # is already on the NAS and verified. Only the same NAS and path match.
+            done_base_url, done = finished
+            if done_base_url != base_url.rstrip("/") or done["path"] != path:
+                raise tool_failure(
+                    "chunked_upload_mismatch",
+                    f"upload_id finished for {done['path']} on {done_base_url}, not {path} on {base_url}",
+                )
+            return self._json_result({**done, "already_finished": True})
         try:
             session = self.chunked_uploads.get(arguments["upload_id"])
         except ChunkedUploadError as exc:
@@ -1589,10 +1593,17 @@ class SynologyMCPServer:
             self.chunked_uploads.begin_finish(session)
         except ChunkedUploadError as exc:
             raise tool_failure("chunked_upload_in_progress", str(exc)) from exc
-        try:
-            return await self._finish_chunked_upload(session, arguments, base_url)
-        finally:
-            self.chunked_uploads.end_finish(session)
+
+        async def owned() -> list[types.TextContent]:
+            # This task owns the finish guard until the work really ends; a
+            # cancelled request does not cancel it (see asyncio.shield below),
+            # so a retry cannot start a second upload alongside a running one.
+            try:
+                return await self._finish_chunked_upload(session, arguments, base_url)
+            finally:
+                self.chunked_uploads.end_finish(session)
+
+        return await asyncio.shield(asyncio.ensure_future(owned()))
 
     async def _finish_chunked_upload(self, session, arguments: dict, base_url: str):
         try:
@@ -1603,43 +1614,83 @@ class SynologyMCPServer:
             raise tool_failure("chunked_upload_unverified", str(exc)) from exc
 
         _, filestation = await self._filestation_for(arguments, base_url)
+        if not session.uploaded:
+            try:
+                await asyncio.to_thread(
+                    filestation.upload_file_only,
+                    session.staging_path,
+                    session.path,
+                    session.total_size,
+                    session.overwrite,
+                )
+            except FileExistsError as exc:
+                raise tool_failure("destination_exists", str(exc)) from exc
+            except (ValueError, IOError) as exc:
+                raise tool_failure(
+                    "chunked_upload_failed", f"{exc} (staged data kept; retry finish or abort)"
+                ) from exc
+            # DSM has the file: a retry after a failed verification only verifies.
+            session.uploaded = True
         try:
             result = await asyncio.to_thread(
-                filestation.upload_verified_file,
-                session.staging_path,
+                filestation.verify_remote_file,
                 session.path,
                 session.total_size,
                 session.sha256,
-                session.overwrite,
                 arguments.get("verify_remote_sha256", True),
             )
-        except FileExistsError as exc:
-            raise tool_failure("destination_exists", str(exc)) from exc
         except (ValueError, IOError) as exc:
-            # Staged data is still intact: finish can be retried (with an
-            # upload that declared overwrite=true if a bad copy now exists).
-            raise tool_failure("chunked_upload_failed", f"{exc} (staged data kept; retry finish or abort)") from exc
+            raise tool_failure(
+                "chunked_upload_unverified_on_nas",
+                f"{exc} (the file was uploaded; retry finish to verify again, or abort)",
+            ) from exc
         result["upload_id"] = session.upload_id
-        self.chunked_uploads.mark_finished(session.upload_id, result)
+        self.chunked_uploads.mark_finished(session.upload_id, base_url, result)
         return self._json_result(result)
 
     async def _handle_chunked_upload_abort(self, arguments: dict) -> list[types.TextContent]:
         try:
             return self._json_result(self.chunked_uploads.abort(arguments["upload_id"]))
         except ChunkedUploadError as exc:
-            raise tool_failure("chunked_upload_invalid", str(exc)) from exc
+            code = "chunked_upload_in_progress" if "finish is running" in str(exc) else "chunked_upload_invalid"
+            raise tool_failure(code, str(exc)) from exc
 
     DOWNLOAD_LINK_DEFAULT_TTL_MINUTES = 15
 
-    def _schedule_link_revoke(self, base_url: str, link_id: str, seconds: float) -> None:
+    # Retries after a failed automatic revoke (seconds); the entry stays
+    # tracked throughout, so revoke_download_link keeps working.
+    DOWNLOAD_LINK_RETRY_DELAYS = (60, 300, 900)
+
+    def _schedule_link_revoke(
+        self, base_url: str, link_id: str, seconds: float, attempt: int = 0
+    ) -> None:
         def revoke() -> None:
             with self._download_link_lock:
-                self._download_link_timers.pop(link_id, None)
+                entry = self._download_link_timers.get(link_id)
+                # A stale timer must not act on a replacement entry.
+                if entry is None or entry[1] is not timer:
+                    return
             try:
                 self._get_filestation(base_url).delete_sharing_link(link_id)
-                logger.info("Revoked download link %s after its TTL", link_id)
-            except Exception as exc:  # the DSM expiry date remains as a backstop
-                logger.warning("Could not auto-revoke download link %s: %s", link_id, exc)
+            except Exception as exc:
+                if attempt < len(self.DOWNLOAD_LINK_RETRY_DELAYS):
+                    delay = self.DOWNLOAD_LINK_RETRY_DELAYS[attempt]
+                    logger.warning(
+                        "Could not auto-revoke download link %s (%s); retrying in %ss",
+                        link_id, exc, delay,
+                    )
+                    self._schedule_link_revoke(base_url, link_id, delay, attempt + 1)
+                else:
+                    logger.error(
+                        "Could not auto-revoke download link %s (%s); it stays tracked for "
+                        "revoke_download_link, and DSM's expiry date remains the backstop",
+                        link_id, exc,
+                    )
+                return
+            with self._download_link_lock:
+                if self._download_link_timers.get(link_id, (None, None))[1] is timer:
+                    self._download_link_timers.pop(link_id, None)
+            logger.info("Revoked download link %s after its TTL", link_id)
 
         timer = threading.Timer(seconds, revoke)
         timer.daemon = True
@@ -1689,12 +1740,20 @@ class SynologyMCPServer:
                     "unknown_link",
                     "Only links created by create_download_link in this server run can be revoked here",
                 )
-            self._download_link_timers.pop(link_id, None)
-        entry[1].cancel()
         try:
             result = await asyncio.to_thread(filestation.delete_sharing_link, link_id)
         except ValueError as exc:
             raise tool_failure("invalid_argument", str(exc)) from exc
+        except Exception as exc:
+            # Keep tracking and the timer, so a retry or the auto-revoke still works.
+            raise tool_failure(
+                "revoke_failed", f"{exc} (link still tracked; retry revoke_download_link)"
+            ) from exc
+        with self._download_link_lock:
+            current = self._download_link_timers.get(link_id)
+            if current is entry:
+                self._download_link_timers.pop(link_id, None)
+        entry[1].cancel()
         return self._json_result(result)
 
     async def _handle_create_directory(self, arguments: dict) -> list[types.TextContent]:
@@ -2778,6 +2837,12 @@ class SynologyMCPServer:
     async def cleanup_sessions(self):
         """Clean up all active sessions during shutdown."""
         cleanup_results = []
+        # Staging files of unfinished chunked uploads would otherwise survive
+        # every restart in a fresh temp directory.
+        try:
+            self.chunked_uploads.close()
+        except Exception as exc:
+            logger.warning("Could not remove chunked-upload staging files: %s", exc)
 
         for base_url, session_id in list(self.sessions.items()):
             try:

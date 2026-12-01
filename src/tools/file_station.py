@@ -143,7 +143,7 @@ TOOLS = (
         description=(
             "Read one piece of a (binary) file as base64: `length` bytes starting at "
             "`offset`. Returns total_size, next_offset/eof, chunk_sha256, the sha256 of the "
-            "whole file and a file_version that changes if the file changes. Use this for "
+            "whole file (on the last chunk) and a file_version; a file that changes during the read is an error. Use this for "
             "DOCX/PDF/XLSX and other files too large for one get_file_content call: loop "
             "with offset=next_offset until eof, then check sha256 of the joined bytes "
             "against file_sha256. Each 16 KiB chunk costs about 15k tokens of context, so "
@@ -168,8 +168,8 @@ TOOLS = (
                 },
                 "include_file_sha256": {
                     "type": "boolean",
-                    "description": "Include the whole-file sha256 (default: true; computed "
-                    "once per file version and cached)",
+                    "description": "Include the whole-file sha256. Default: only on the last "
+                    "chunk (eof), since computing it re-reads the whole file",
                 },
             },
             ["path"],
@@ -254,9 +254,8 @@ TOOLS = (
             "`overwrite` must repeat the values given to chunked_upload_start. Calling "
             "finish again for an upload that already finished returns the same result."
         ),
-        schema={
-            "type": "object",
-            "properties": {
+        schema=nas_required(
+            {
                 "upload_id": {"type": "string", "description": "upload_id from chunked_upload_start"},
                 "path": {
                     "type": "string",
@@ -272,8 +271,8 @@ TOOLS = (
                     "description": "Re-download the uploaded file and compare sha256 (default: true)",
                 },
             },
-            "required": ["upload_id", "path"],
-        },
+            ["upload_id", "path"],
+        ),
         handler="_handle_chunked_upload_finish",
         annotations=ADDITIVE,
     ),
@@ -293,12 +292,13 @@ TOOLS = (
     ToolSpec(
         name="create_download_link",
         description=(
-            "Create a temporary public HTTPS download link for one file (FileStation "
+            "Create a temporary public download link for one file (FileStation "
             "Sharing), for files too large to move through tool calls. Anyone holding the "
             "link can download the file until it is revoked: the server revokes it after "
             "ttl_minutes (default 15); DSM's own expiry date (the day after the TTL ends, "
             "so up to ~48 h) is the backstop if the server restarts first. Refused if the "
             "file already has a sharing link, so links made by people are never touched. "
+            "The URL scheme (https or http) is whatever DSM is configured to generate. "
             "Only available when the operator sets MCP_ENABLE_DOWNLOAD_LINKS=true."
         ),
         schema=nas_required(

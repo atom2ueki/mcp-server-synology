@@ -28,6 +28,8 @@ _PROTECTED = ("/volume1", "/homes", "/var", "/etc", "/usr", "/bin", "/sbin")
 # volume mount itself is a root, which `_refuse_root` already rejects. Delete
 # keeps the stricter list for compatibility.
 _PROTECTED_WRITE = ("/homes", "/var", "/etc", "/usr", "/bin", "/sbin")
+# Protected prefixes below which an explicit write path may admit writes.
+_HOME_PREFIXES = ("/homes",)
 
 
 class PathOutsideRootsError(ValueError):
@@ -164,6 +166,8 @@ def validate_write_path(
     ``<destination>/<source name>``. The folder itself may be a share root; the
     entry that gets written is still one level below it.
     """
+    # Normalize once: a one-shot iterable must not be empty on a second pass.
+    roots = normalize_roots(roots)
     canonical = _canonical(path, "path")
     parts = canonical.strip("/").split("/")
     if not allow_share_root:
@@ -189,7 +193,9 @@ def _inside_explicit_protected_root(canonical: str, roots: Iterable[str] | None)
     its stricter list regardless.
     """
     for root in normalize_roots(roots):
-        if not any(root.startswith(p + "/") for p in _PROTECTED_WRITE):
+        # Only homes: system prefixes such as /etc or /var stay refused even
+        # when a write path below them is configured.
+        if not any(root.startswith(p + "/") for p in _HOME_PREFIXES):
             continue
         # Strictly inside: the root itself (the whole home) stays protected,
         # so it cannot be renamed, moved away or replaced.
