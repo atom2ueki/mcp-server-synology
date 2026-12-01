@@ -107,3 +107,21 @@ class TestProfiles:
         )
         assert "brand_new_tool" not in srv._tool_registry
         assert srv._withheld_tools == before + 1
+
+
+def test_no_destructive_refuses_an_escalated_finish(monkeypatch):
+    import asyncio
+
+    from mcp_server import ToolFailureError
+    from tests.test_confirmation_flow import FakeContext
+
+    srv = server_for("no_destructive", monkeypatch)
+    assert "chunked_upload_finish" in srv._tool_registry  # additive: listed
+    with pytest.raises(ToolFailureError, match="does not allow"):
+        asyncio.run(
+            srv._dispatch_tool(
+                "chunked_upload_finish",
+                {"upload_id": "x", "path": "/media/a.bin", "overwrite": True},
+                FakeContext(),
+            )
+        )
