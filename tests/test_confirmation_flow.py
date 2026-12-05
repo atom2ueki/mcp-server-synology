@@ -373,10 +373,13 @@ def test_structured_dsm_failure_is_audited_as_error(tmp_path):
 class TestDurationEncoding:
     """`duration_ms` is a measurement or null, never a clock reading (#158).
 
-    Every pre-execution record used to pass `started=0.0`, so the audit line
-    carried the monotonic clock's absolute value as the call's duration. These
-    pin null for the records that have nothing to time, and pin that a real
-    call still reports a real number -- the fix must not blanket-null them.
+    The five pre-execution paths that go through `_record_audit` passed
+    `started=0.0`, so the audit line carried the monotonic clock's absolute
+    value as the call's duration. The two direct `AuditLog.record` writes that
+    are also not timed calls -- the `tool_intent` marker and `delete_placement`
+    -- passed `duration_ms=0.0`, which reads as "took no time". These pin null
+    for all of them, and pin that a real call still reports a real number -- the
+    fix must not blanket-null them.
     """
 
     def test_confirmation_request_has_no_duration(self, tmp_path):
@@ -418,6 +421,28 @@ class TestDurationEncoding:
                                            params(arguments={"path": "/media/x"})))
         entry = audit_lines(tmp_path)[-1]
         assert entry["outcome"] == "rejected_by_profile"
+        assert entry["duration_ms"] is None
+
+    def test_rejected_unknown_argument_has_no_duration(self, tmp_path):
+        srv, _ = make_server(tmp_path)
+
+        async def handler(arguments):
+            raise AssertionError("an undeclared argument must not reach the handler")
+
+        # The name has to be one the server actually strict-checks, or the
+        # rejection path is never entered.
+        assert "synology_lun_create" in SynologyMCPServer._STRICT_ARG_TOOLS
+        srv._register_tool(
+            ToolSpec(
+                "synology_lun_create", "Create a LUN",
+                {"type": "object", "properties": {"path": {"type": "string"}}},
+                handler, DESTRUCTIVE,
+            )
+        )
+        with pytest.raises(ToolFailureError):
+            asyncio_run(srv._dispatch_tool("synology_lun_create", {"path": "/x", "bogus": 1}))
+        entry = audit_lines(tmp_path)[-1]
+        assert entry["outcome"] == "rejected_unknown_argument"
         assert entry["duration_ms"] is None
 
     def test_intent_is_null_and_the_completed_call_is_measured(self, tmp_path):
