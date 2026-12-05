@@ -1109,3 +1109,28 @@ def test_project_update_omits_container_environment_from_response():
     assert result["success"] is True
     assert "secret" not in json.dumps(result)
     assert result["data"]["containers"][0]["Config"]["Image"] == "caddy:latest"
+
+
+def test_unbounded_inventory_opts_out_of_the_session_retry():
+    """A whole-inventory list must not be repeated after a session error.
+
+    The shared client reissues a request once when DSM answers 106/107/119.
+    For an unbounded list that would do DSM's expensive work twice (#157), so
+    `limit=-1` opts out and a bounded page keeps the retry.
+    """
+    container = _container()
+    calls = []
+
+    def capture(*args, **kwargs):
+        calls.append(kwargs)
+        return {"success": True, "data": {}}
+
+    container._api = MagicMock()
+    container._api.post.side_effect = capture
+
+    container.list_containers(limit=-1)
+    container.list_containers(offset=0, limit=50)
+    container.list_images(limit=-1)
+    container.list_images(offset=0, limit=50)
+
+    assert [c.get("session_retry") for c in calls] == [False, True, False, True]

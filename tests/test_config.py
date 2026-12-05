@@ -1389,3 +1389,34 @@ class TestVerifySslFor:
                 # value, not the env default (False)
                 assert cfg.nas_configs["plain-nas"]["verify_ssl"] is True
                 assert cfg.verify_ssl_for("http://192.168.1.9:5000") is True
+
+
+class TestDisabledToolDomains:
+    """MCP_DISABLED_TOOL_DOMAINS wiring: env -> config, in one place."""
+
+    def test_env_is_parsed_into_a_tuple(self):
+        from config import SynologyConfig
+
+        reload_config()
+        with clear_env(MCP_DISABLED_TOOL_DOMAINS=" container , NFS ,, "):
+            cfg = SynologyConfig()
+        assert cfg.disabled_tool_domains == ("container", "nfs")
+
+    def test_absent_means_nothing_is_disabled(self):
+        from config import SynologyConfig
+
+        reload_config()
+        with clear_env():
+            cfg = SynologyConfig()
+        assert cfg.disabled_tool_domains == ()
+
+    def test_setting_is_not_silently_ignored(self):
+        # The getenv name below is the only producer of this setting; a typo or
+        # rename there would leave every other test green while production
+        # ignored the variable entirely.
+        from config import SynologyConfig
+
+        reload_config()
+        with clear_env(MCP_DISABLED_TOOL_DOMAINS="container"):
+            cfg = SynologyConfig()
+        assert cfg.disabled_tool_domains == ("container",)

@@ -414,7 +414,7 @@ It applies to `create_directory`, `create_file`, `copy_file`, `move_file`, `rena
 
 ### Least privilege: tool profiles
 
-`MCP_TOOL_PROFILE` decides which tools exist at all: `full` (default), `no_destructive` (read-only + additive only) or `read_only`. Dispatch applies the profile a second time: a listed additive tool that a call's arguments make destructive is refused before confirmation. No shipped tool has that shape today — every tool `risk_for` can escalate is withheld at registration — so this guards future tools rather than changing any current one. Filtering happens at registration, so a withheld tool is not listed and cannot be called — stronger than a client-side deny list, and useful when an agent should monitor a NAS without changing it. The startup log names the profile and the number of withheld tools. Session tools (`synology_login`/`synology_logout`) stay available in every profile: they change no NAS data and are the only way to read anything when auto-login is off.
+`MCP_TOOL_PROFILE` decides which tools exist at all: `full` (default), `no_destructive` (read-only + additive only) or `read_only`. Dispatch applies the profile a second time: a listed additive tool that a call's arguments make destructive is refused before confirmation. No shipped tool has that shape today — every tool `risk_for` can escalate is withheld at registration — so this guards future tools rather than changing any current one. Filtering happens at registration, so a withheld tool is not listed and cannot be called — stronger than a client-side deny list, and useful when an agent should monitor a NAS without changing it. The startup log names the profile and the number of withheld tools, split by which filter withheld them (`MCP_TOOL_PROFILE` or `MCP_DISABLED_TOOL_DOMAINS`), so `full` with a domain disabled does not read as a contradiction. Session tools (`synology_login`/`synology_logout`) stay available in every profile: they change no NAS data and are the only way to read anything when auto-login is off.
 
 **`MCP_DISABLED_TOOL_DOMAINS`** drops whole domains of tools from the catalog, for a deployment that manages part of the NAS another way and does not want the client able to reach it at all. Values are `tools/<domain>.py` module names, comma-separated:
 
@@ -451,7 +451,7 @@ Container details are sanitized regardless of profile: `synology_container_get` 
 Three things follow.
 
 - These tools are classified read-only and are reachable even under `MCP_TOOL_PROFILE=read_only`. Their cost does not show in their risk tier.
-- The container client has a 60-second timeout and one transparent re-login retry on a session-lifecycle error, so a slow inventory that trips 106/107/119 is performed **twice**.
+- The container client has a 60-second timeout and normally reissues a request once after a session-lifecycle error (106/107/119). An **unbounded** inventory opts out of that reissue, so a slow list that trips one is no longer performed twice — the caller gets the failure back instead. A bounded page is cheap enough to retry and still does.
 - If you manage containers another way (Portainer, compose on the host), disable the domain rather than relying on the model not to call it:
 
 ```bash

@@ -204,11 +204,19 @@ class SynologyMCPServer:
                 config.tool_profile, ", ".join(sorted(self._TOOL_PROFILES)),
             )
         self._withheld_tools = 0
+        self._withheld_by_domain = 0
         self.server = self._create_server()
         self._register_all_tools()
+        # Two filters withhold here and an operator needs to tell them apart:
+        # `MCP_TOOL_PROFILE=full` with a domain disabled would otherwise read
+        # as "full, N withheld", which contradicts what `full` means.
         logger.info(
-            "Tool profile %s: %d tools registered, %d withheld",
-            self.tool_profile, len(self._tool_registry), self._withheld_tools,
+            "Tool profile %s: %d tools registered, %d withheld (%d by profile, %d by MCP_DISABLED_TOOL_DOMAINS)",
+            self.tool_profile,
+            len(self._tool_registry),
+            self._withheld_tools,
+            self._withheld_tools - self._withheld_by_domain,
+            self._withheld_by_domain,
         )
 
     def _create_server(self) -> Server:
@@ -347,12 +355,14 @@ class SynologyMCPServer:
         for spec in ALL_TOOLS:
             if spec.name in withheld:
                 self._withheld_tools += 1
+                self._withheld_by_domain += 1
                 continue
             self._register_tool(spec)
         if not config.auto_login or not config.has_synology_credentials():
             for spec in (LOGIN_TOOL, LOGOUT_TOOL):
                 if spec.name in withheld:
                     self._withheld_tools += 1
+                    self._withheld_by_domain += 1
                     continue
                 self._register_tool(spec)
 

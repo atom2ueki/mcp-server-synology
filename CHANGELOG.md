@@ -14,8 +14,17 @@
   `synology_container_disk_usage` and the image-prune inventory ask DSM for its whole unbounded
   container list. On a large installation that was observed to make DSM regenerate Container
   Manager profiles for 77 seconds and past the 60-second client timeout, including for containers
-  created outside Container Manager. The note also records that the container client's one
-  transparent re-login retry will perform such an inventory twice. (#157)
+  created outside Container Manager. (#157)
+- **An unbounded inventory is no longer repeated after a session error** — the shared client
+  reissues a request once when DSM answers 106/107/119 (session timeout, displaced, SID not
+  found). `list_containers` and `list_images` now opt an unbounded list (`limit=-1`) out of that
+  reissue, so a slow whole-inventory call that trips one is not performed twice; the caller gets
+  the failure back instead. A bounded page still retries. This is the other half of #157's
+  suggestion to avoid automatic retries of expensive inventory calls.
+- **Startup log distinguishes the two withholding filters** — it now reports how many tools
+  `MCP_TOOL_PROFILE` withheld and how many `MCP_DISABLED_TOOL_DOMAINS` did, instead of one
+  combined number under the profile label, which made `full` read as a contradiction when a
+  domain was disabled.
 
 ### Fixed
 - **Audit `duration_ms` no longer reports a clock reading** — the pre-execution records that go

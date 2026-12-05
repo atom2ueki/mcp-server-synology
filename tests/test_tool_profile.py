@@ -209,3 +209,18 @@ class TestDisabledDomains:
             s.name for s in DOMAINS["container"]
         }
         assert filtered._withheld_tools == base_withheld + len(DOMAINS["container"])
+
+
+def test_domains_partition_the_catalog():
+    """DOMAINS is a second table over the catalog; its coverage must not drift.
+
+    A new `tools/foo.py` added to `_ALL` but not to DOMAINS would silently
+    become undisableable: `MCP_DISABLED_TOOL_DOMAINS=foo` would abort as an
+    unknown domain and the README table would go stale, with nothing failing.
+    """
+    from tools import ALL_TOOLS, DOMAINS, LOGIN_TOOL, LOGOUT_TOOL
+
+    catalog = [s.name for s in ALL_TOOLS] + [LOGIN_TOOL.name, LOGOUT_TOOL.name]
+    in_domains = [s.name for specs in DOMAINS.values() for s in specs]
+    assert sorted(in_domains) == sorted(catalog), "DOMAINS does not cover the catalog exactly"
+    assert len(in_domains) == len(set(in_domains)), "a spec appears in two domains"

@@ -207,6 +207,7 @@ class SynologyAPIClient:
         extra_params: Optional[Dict] = None,
         use_post: bool = False,
         timeout: Optional[int] = None,
+        session_retry: bool = True,
     ) -> Dict[str, Any]:
         """Make an authenticated API call to /webapi/entry.cgi.
 
@@ -247,7 +248,13 @@ class SynologyAPIClient:
         # AttributeError escaping request() instead of a failure dict.
         error = result.get("error")
         code = error.get("code") if isinstance(error, dict) else None
-        if not result.get("success") and code in SESSION_EXPIRED_CODES:
+        # `session_retry=False` opts a call out of that reissue. It is for a
+        # request whose own cost is the risk: an unbounded Container Manager
+        # inventory already makes DSM regenerate profiles for every container
+        # (see the README note), so repeating it after a session error would do
+        # that work twice. The caller gets the 106/107/119 failure back and can
+        # decide what to do about it.
+        if session_retry and not result.get("success") and code in SESSION_EXPIRED_CODES:
             new_sid, new_token = _try_relogin(self.base_url, attempted_sid)
             if new_sid:
                 self.session_id = new_sid
@@ -328,9 +335,18 @@ class SynologyAPIClient:
         version: int = 1,
         extra_params: Optional[Dict] = None,
         timeout: Optional[int] = None,
+        session_retry: bool = True,
     ) -> Dict[str, Any]:
-        """Make a POST request to the API."""
-        return self.request(api, method, version, extra_params, use_post=True, timeout=timeout)
+        """Make a POST request to the API. See `request` for `session_retry`."""
+        return self.request(
+            api,
+            method,
+            version,
+            extra_params,
+            use_post=True,
+            timeout=timeout,
+            session_retry=session_retry,
+        )
 
     def post_stream(
         self, api: str, method: str, version: int = 1, extra_params: Optional[Dict] = None
