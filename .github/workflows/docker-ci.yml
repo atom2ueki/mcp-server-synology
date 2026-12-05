@@ -81,9 +81,11 @@ jobs:
           tags: synology-mcp:ci-arm64
           cache-from: type=gha
 
-      # The property the Dockerfile change establishes: no compiler and no
-      # development headers in the runtime image. A reintroduction of gcc would
-      # otherwise pass the build and show up only in a scan.
+      # The property the Dockerfile change establishes: no compiler (gcc/cc)
+      # and no Debian build packages (libc6-dev/linux-libc-dev) in the runtime
+      # image. Python's own C headers from the base image are present and are
+      # not what this checks. Only the amd64 tag is run here; arm64 is built
+      # above to prove the install succeeds there.
       - name: Assert no build toolchain in the image
         run: |
           docker run --rm synology-mcp:ci-amd64 sh -ec '
@@ -95,14 +97,27 @@ jobs:
             echo "no build toolchain in the image"
           '
 
+      # The entrypoint must actually work: main.py is the image's CMD and was
+      # previously covered by nothing -- ruff runs on src/ tests/, no test
+      # imports it, and pyproject's py-modules excludes it. A broken main.py
+      # built cleanly and published.
+      - name: Entrypoint parses and its imports resolve
+        run: |
+          docker run --rm synology-mcp:ci-amd64 sh -ec '
+            python -m py_compile /app/main.py
+            python -c "import multiclient_bridge, mcp_server"
+            echo "entrypoint ok"
+          '
+
       # Smoke test: the app imports and a compiled dependency loads its C
-      # extension. That is the check that would fail if anything needed to be
-      # built in place and the compiler had been removed.
+      # extension. If a dependency ever needed building in place, pip install
+      # would already have failed at the build step -- this is a runtime check
+      # that the extension is present and loadable, not a build check.
       - name: Smoke test
         run: |
           docker run --rm synology-mcp:ci-amd64 python -c '
           from Crypto.Cipher import AES
           import mcp_server
-          assert AES.new(b"0" * 16, AES.MODE_ECB).encrypt(b"x" * 16), "AES round-trip failed"
+          assert AES.new(b"0" * 16, AES.MODE_ECB).encrypt(b"x" * 16), "AES encrypt failed"
           print("smoke test ok")
           '

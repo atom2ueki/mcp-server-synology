@@ -4,15 +4,21 @@ FROM python:3.13-slim
 # Set working directory
 WORKDIR /app
 
-# No build dependencies are installed, so no compiler and no development
-# headers ship in the runtime image. Nothing here compiles: every package pip
-# resolves -- direct and transitive -- comes from a prebuilt wheel on both
-# published platforms (linux/amd64, linux/arm64), including the upstream-
-# compiled ones. That is a property of the resolver's output, not of a list
-# kept here: naming the packages in a comment was tried and the list drifted
-# wrong three times while remaining true. What is true is the build, and
-# docker-ci.yml rebuilds both platforms and asserts the image has no compiler
-# and no dev headers on anything this file copies.
+# No build dependencies are installed, so no compiler (gcc/cc) and no Debian
+# build packages (libc6-dev/linux-libc-dev) ship in the runtime image. Python's
+# own C headers come from the base image and are still here; this is about what
+# apt would add.
+#
+# Nothing here compiles: every package pip resolves, direct and transitive,
+# comes from a prebuilt wheel on both published platforms (linux/amd64,
+# linux/arm64), including the upstream-compiled ones. That is a property of the
+# resolver's output, not of a list kept in this comment -- an enumeration of the
+# compiled packages was written three times and was wrong every time, while the
+# build itself succeeded every time.
+#
+# The enforcement is docker-ci.yml: it rebuilds both platforms whenever this
+# file or anything it copies changes, and asserts the amd64 image has no
+# compiler and no build packages.
 #
 # If a dependency ever does need compiling, use a builder stage and copy the
 # wheel into the runtime stage. Do not install gcc here: it pulls in
