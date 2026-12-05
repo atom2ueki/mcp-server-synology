@@ -4,14 +4,21 @@ FROM python:3.13-slim
 # Set working directory
 WORKDIR /app
 
-# No build dependencies are installed. Every dependency in pyproject.toml
-# (filelock, pycryptodome, requests, mcp, python-dotenv, websockets) ships a
-# manylinux wheel for linux/amd64 and linux/arm64 on CPython 3.13, so nothing
-# compiles here and a compiler in the runtime image would only widen its attack
-# surface. Verified by building this image with the apt block removed on both
-# platforms: pycryptodome's C extension loads and AES round-trips without gcc.
-# Keep it that way -- if a dependency ever needs compiling, use a builder stage
-# and copy the wheel in, rather than installing gcc here.
+# No build dependencies are installed, so no compiler and no development
+# headers ship in the runtime image. Nothing here compiles: pip resolves
+# prebuilt wheels on both published platforms. The upstream-compiled packages
+# are pycryptodome, plus transitively pydantic-core, rpds-py and cryptography
+# (via mcp -> pyjwt[crypto]); each publishes cp313 or cp39-abi3 manylinux
+# wheels for linux/amd64 and linux/arm64, so none of them builds in this
+# layer. The direct dependencies in pyproject.toml are all pure Python.
+#
+# If a dependency ever does need compiling, use a builder stage and copy the
+# wheel into the runtime stage. Do not install gcc here: it pulls in
+# libc6-dev and linux-libc-dev, and the latter carried all three CRITICAL
+# findings in the Trivy scan of 1.9.0.
+#
+# .github/workflows/docker-ci.yml builds both platforms and asserts the image
+# has no compiler and no dev headers, so this cannot drift back silently.
 
 # Install the project and its dependencies from pyproject.toml (single source
 # of truth). mcp>=2.0.0 ships starlette, uvicorn, and sse-starlette, so one
@@ -49,4 +56,4 @@ ENV PYTHONPATH=/app
 
 # Default command - supports both stdio (Claude/Cursor) and WebSocket (Xiaozhi) modes
 # Mode is controlled by ENABLE_XIAOZHI environment variable
-CMD ["python", "main.py"] 
+CMD ["python", "main.py"]

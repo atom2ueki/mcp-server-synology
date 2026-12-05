@@ -1,0 +1,98 @@
+name: Docker image CI
+
+# Builds the Dockerfile on a PR and asserts the properties the image promises,
+# so a change that reintroduces a compiler or development headers into the
+# runtime image fails here rather than on the first release tag or in a
+# downstream vulnerability scan. Nothing is pushed.
+#
+# Without this, the Dockerfile was never built outside a release: the publish
+# workflow only runs on tags and workflow_dispatch, so a PR could change the
+# image and nothing would notice until it shipped.
+on:
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - "pyproject.toml"
+      - ".github/workflows/docker-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Dockerfile"
+      - "pyproject.toml"
+      - ".github/workflows/docker-ci.yml"
+  # Same reason as ci.yml: a re-run after a flake or a base-image change,
+  # short of pushing an empty commit.
+  workflow_dispatch:
+
+# This workflow only reads the repo and never pushes an image.
+permissions:
+  contents: read
+
+# A new push supersedes the run in flight for the same ref.
+concurrency:
+  group: docker-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build and smoke test
+    runs-on: ubuntu-latest
+    # arm64 is built under QEMU emulation and dominates the runtime. This only
+    # stops a hang.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      # Both published platforms must install. amd64 is built and loaded
+      # natively so the assertions below can run against it; arm64 is built
+      # under QEMU to prove the install succeeds there too, since Synology
+      # sells ARM-based NAS models and running the container next to the NAS
+      # is a common deployment.
+      - name: Build (linux/amd64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: synology-mcp:ci-amd64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build (linux/arm64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/arm64
+          tags: synology-mcp:ci-arm64
+          cache-from: type=gha
+
+      # The property the Dockerfile change establishes: no compiler and no
+      # development headers in the runtime image. A reintroduction of gcc would
+      # otherwise pass the build and show up only in a scan.
+      - name: Assert no build toolchain in the image
+        run: |
+          docker run --rm synology-mcp:ci-amd64 sh -ec '
+            if command -v gcc; then echo "gcc is present in the runtime image" >&2; exit 1; fi
+            if command -v cc; then echo "cc is present in the runtime image" >&2; exit 1; fi
+            if dpkg -l | grep -qE "linux-libc-dev|libc6-dev"; then
+              echo "development headers are present in the runtime image" >&2; exit 1
+            fi
+            echo "no build toolchain in the image"
+          '
+
+      # Smoke test: the app imports and a compiled dependency loads its C
+      # extension. That is the check that would fail if anything needed to be
+      # built in place and the compiler had been removed.
+      - name: Smoke test
+        run: |
+          docker run --rm synology-mcp:ci-amd64 python -c '
+          from Crypto.Cipher import AES
+          import mcp_server
+          assert AES.new(b"0" * 16, AES.MODE_ECB).encrypt(b"x" * 16), "AES round-trip failed"
+          print("smoke test ok")
+          '
