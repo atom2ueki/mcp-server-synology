@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+- **Tool profiles hold at dispatch, not only at registration** — `_dispatch_tool` now applies
+  `MCP_TOOL_PROFILE` a second time, so a listed additive tool that a call's arguments make
+  destructive is refused before the confirmation prompt instead of running once approved. No
+  shipped tool has that shape today (every tool `risk_for` can escalate is annotated destructive
+  and withheld at registration); the guard keeps the profile's promise when one is added.
+
 ## [1.9.0] - 2026-11-21
 
 ### Added

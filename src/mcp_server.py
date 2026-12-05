@@ -893,6 +893,16 @@ class SynologyMCPServer:
                 raise ToolFailureError(refusal)
 
         risk = risk_for(tool.annotations, name, arguments)
+        if risk is Risk.DESTRUCTIVE and self.tool_profile != "full":
+            # An additive tool can escalate per call (overwrite=true). The
+            # profile promises no destructive operations, so refuse before any
+            # confirmation instead of letting an approved call through.
+            self._record_audit(name, arguments, "rejected_by_profile", risk, 0.0)
+            raise tool_failure(
+                "destructive_call_refused_by_profile",
+                f"'{name}' with these arguments is destructive, which tool profile "
+                f"'{self.tool_profile}' does not allow",
+            )
         confirmation = "none"
         execution_arguments = arguments
         if risk is Risk.DESTRUCTIVE:
