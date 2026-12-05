@@ -108,6 +108,19 @@ class SynologyConfig:
         #   read_only      — read-only tools only
         self.tool_profile = os.getenv("MCP_TOOL_PROFILE", "full").lower()
 
+        # Whole tool domains to withhold, comma-separated, named after the
+        # `tools/<domain>.py` module. For a deployment that manages part of the
+        # NAS another way and does not want the MCP client able to reach it at
+        # all -- Docker through Portainer, say: `MCP_DISABLED_TOOL_DOMAINS=container`.
+        # Withheld means absent from tools/list and uncallable, which is stronger
+        # than a client-side deny list. An unknown name aborts startup rather
+        # than silently filtering nothing (see _register_all_tools).
+        self.disabled_tool_domains = tuple(
+            part.strip().lower()
+            for part in os.getenv("MCP_DISABLED_TOOL_DOMAINS", "").split(",")
+            if part.strip()
+        )
+
         # Optional allow-list for File Station writes, shared by every NAS;
         # empty means every share. A NAS entry overrides it with
         # `filestation_write_paths`. Comma-separated so one env var stays

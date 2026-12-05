@@ -42,7 +42,7 @@ from paths import (
 )
 from tool_policy import Risk, risk_for
 from tool_safety import fence_content
-from tools import ALL_TOOLS, LOGIN_TOOL, LOGOUT_TOOL
+from tools import ALL_TOOLS, DOMAINS, LOGIN_TOOL, LOGOUT_TOOL
 from tools._common import ToolSpec
 from trash import (
     TrashPolicy,
@@ -204,11 +204,19 @@ class SynologyMCPServer:
                 config.tool_profile, ", ".join(sorted(self._TOOL_PROFILES)),
             )
         self._withheld_tools = 0
+        self._withheld_by_domain = 0
         self.server = self._create_server()
         self._register_all_tools()
+        # Two filters withhold here and an operator needs to tell them apart:
+        # `MCP_TOOL_PROFILE=full` with a domain disabled would otherwise read
+        # as "full, N withheld", which contradicts what `full` means.
         logger.info(
-            "Tool profile %s: %d tools registered, %d withheld",
-            self.tool_profile, len(self._tool_registry), self._withheld_tools,
+            "Tool profile %s: %d tools registered, %d withheld (%d by profile, %d by MCP_DISABLED_TOOL_DOMAINS)",
+            self.tool_profile,
+            len(self._tool_registry),
+            self._withheld_tools,
+            self._withheld_tools - self._withheld_by_domain,
+            self._withheld_by_domain,
         )
 
     def _create_server(self) -> Server:
@@ -278,9 +286,12 @@ class SynologyMCPServer:
         {"create_file", "copy_file", "move_file", "synology_set_user"}
     )
     # Class defaults so an instance built via __new__ (tests) still registers;
-    # __init__ overrides both from config.
+    # __init__ overrides these. Every counter _register_all_tools touches needs
+    # one, or a __new__-built server raises AttributeError instead of
+    # registering.
     tool_profile = "full"
     _withheld_tools = 0
+    _withheld_by_domain = 0
 
     def _profile_allows(self, spec: ToolSpec) -> bool:
         """Whether the active profile exposes this tool at all.
@@ -339,12 +350,44 @@ class SynologyMCPServer:
         Order is preserved from `tools.ALL_TOOLS` because it is what tools/list
         reports. Login/logout exist only when auto-login cannot establish a
         session; they are additive but exempt from profile filtering.
+
+        A domain named in `MCP_DISABLED_TOOL_DOMAINS` is withheld before the
+        profile filter runs, so it is absent from tools/list and uncallable.
         """
+        withheld = self._disabled_tool_names()
         for spec in ALL_TOOLS:
+            if spec.name in withheld:
+                self._withheld_tools += 1
+                self._withheld_by_domain += 1
+                continue
             self._register_tool(spec)
         if not config.auto_login or not config.has_synology_credentials():
             for spec in (LOGIN_TOOL, LOGOUT_TOOL):
+                if spec.name in withheld:
+                    self._withheld_tools += 1
+                    self._withheld_by_domain += 1
+                    continue
                 self._register_tool(spec)
+
+    def _disabled_tool_names(self) -> set:
+        """Names held by a disabled domain.
+
+        An unknown domain name is a configuration error, not a silently empty
+        filter: dropping the name would leave the domain exposed when the
+        operator asked for it to be withheld, and the typo would only surface
+        later as a surprise.
+        """
+        unknown = [d for d in config.disabled_tool_domains if d not in DOMAINS]
+        if unknown:
+            raise ValueError(
+                f"Unknown tool domain(s) in MCP_DISABLED_TOOL_DOMAINS: {', '.join(unknown)}. "
+                f"Valid domains: {', '.join(sorted(DOMAINS))}"
+            )
+        return {
+            spec.name
+            for domain in config.disabled_tool_domains
+            for spec in DOMAINS[domain]
+        }
 
     def _get_tool_definitions(self):
         """Get tool definitions from the registry."""

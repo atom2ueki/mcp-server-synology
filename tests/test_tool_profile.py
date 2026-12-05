@@ -153,3 +153,98 @@ def test_no_destructive_refuses_an_escalated_additive_call(monkeypatch):
     )
     assert result == ["reached the handler"]
     assert len(calls) == 1
+
+
+class TestDisabledDomains:
+    """MCP_DISABLED_TOOL_DOMAINS withholds a whole domain at registration."""
+
+    def test_disabling_container_withholds_only_container_tools(self, monkeypatch):
+        monkeypatch.setattr(config, "disabled_tool_domains", ("container",))
+        # Force the no-credentials branch so login/logout are registered, as
+        # they are on CI and on any deployment without stored credentials.
+        monkeypatch.setattr(config, "has_synology_credentials", lambda: False)
+        srv = SynologyMCPServer()
+        names = set(srv._tool_registry)
+
+        assert "synology_container_health_summary" not in names
+        assert "synology_container_list" not in names
+        # The rest of the catalog is untouched, and the session tools survive:
+        # without them a server with auto-login off could not log in at all.
+        assert "list_directory" in names
+        assert "synology_status" in names
+        assert "synology_login" in names
+
+    def test_a_disabled_tool_is_absent_not_just_blocked(self, monkeypatch):
+        monkeypatch.setattr(config, "disabled_tool_domains", ("container",))
+        srv = SynologyMCPServer()
+        # Absent from the registry is the point: the profile filter's contract is
+        # that a withheld tool is not listed and cannot be called.
+        assert not any(n.startswith("synology_container_") for n in srv._tool_registry)
+
+    def test_unknown_domain_aborts_startup(self, monkeypatch):
+        monkeypatch.setattr(config, "disabled_tool_domains", ("contaner",))
+        with pytest.raises(ValueError, match="contaner"):
+            SynologyMCPServer()
+
+    def test_several_domains_and_no_leak_between_them(self, monkeypatch):
+        monkeypatch.setattr(config, "disabled_tool_domains", ("container", "nfs"))
+        names = set(SynologyMCPServer()._tool_registry)
+        assert not any(n.startswith("synology_container_") for n in names)
+        assert not any(n.startswith("synology_nfs_") for n in names)
+        assert "list_directory" in names
+
+    def test_empty_withholds_nothing_and_one_domain_withholds_exactly_its_tools(self, monkeypatch):
+        from tools import DOMAINS
+
+        monkeypatch.setattr(config, "disabled_tool_domains", ())
+        baseline = SynologyMCPServer()
+        base_names = set(baseline._tool_registry)
+        base_withheld = baseline._withheld_tools
+
+        monkeypatch.setattr(config, "disabled_tool_domains", ("container",))
+        filtered = SynologyMCPServer()
+        # Exactly the domain's tools go away, and exactly that many are counted
+        # as withheld -- so the filter neither leaks a tool nor over-reaches.
+        assert base_names - set(filtered._tool_registry) == {
+            s.name for s in DOMAINS["container"]
+        }
+        assert filtered._withheld_tools == base_withheld + len(DOMAINS["container"])
+
+
+def test_domains_partition_the_catalog():
+    """DOMAINS is a second table over the catalog; its coverage must not drift.
+
+    A new `tools/foo.py` added to `_ALL` but not to DOMAINS would silently
+    become undisableable: `MCP_DISABLED_TOOL_DOMAINS=foo` would abort as an
+    unknown domain and the README table would go stale, with nothing failing.
+    """
+    from tools import ALL_TOOLS, DOMAINS, LOGIN_TOOL, LOGOUT_TOOL
+
+    catalog = [s.name for s in ALL_TOOLS] + [LOGIN_TOOL.name, LOGOUT_TOOL.name]
+    in_domains = [s.name for specs in DOMAINS.values() for s in specs]
+    assert sorted(in_domains) == sorted(catalog), "DOMAINS does not cover the catalog exactly"
+    assert len(in_domains) == len(set(in_domains)), "a spec appears in two domains"
+
+
+def test_startup_log_names_each_filter_separately(monkeypatch, caplog):
+    """The two withholding causes must stay distinguishable in the log.
+
+    One combined number under the profile label made `full` read as a
+    contradiction when a domain was disabled.
+    """
+    import logging
+
+    from tools import DOMAINS
+
+    monkeypatch.setattr(config, "disabled_tool_domains", ("container",))
+    monkeypatch.setattr(config, "tool_profile", "full")
+    monkeypatch.setattr(config, "has_synology_credentials", lambda: False)
+    with caplog.at_level(logging.INFO):
+        srv = SynologyMCPServer()
+
+    n = len(DOMAINS["container"])
+    line = next(r.getMessage() for r in caplog.records if "tools registered" in r.getMessage())
+    assert f"(0 by profile, {n} by MCP_DISABLED_TOOL_DOMAINS)" in line
+    # The counters themselves must split, or the line is cosmetic.
+    assert srv._withheld_by_domain == n
+    assert srv._withheld_tools == srv._withheld_by_domain
