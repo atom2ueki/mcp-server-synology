@@ -2,8 +2,12 @@ name: Docker image CI
 
 # Builds the Dockerfile on a PR and asserts the properties the image promises,
 # so a change that reintroduces a compiler or development headers into the
-# runtime image fails here rather than on the first release tag or in a
-# downstream vulnerability scan. Nothing is pushed.
+# runtime image, or breaks the app it ships, fails here rather than on the
+# first release tag or in a downstream vulnerability scan. Nothing is pushed.
+#
+# The paths cover the Dockerfile and everything it copies, so a change to any
+# of them is built and smoke-tested. What it does NOT cover is a re-tagged
+# base image: `python:3.13-slim` moving underneath us triggers no run here.
 #
 # Without this, the Dockerfile was never built outside a release: the publish
 # workflow only runs on tags and workflow_dispatch, so a PR could change the
@@ -13,12 +17,16 @@ on:
     paths:
       - "Dockerfile"
       - "pyproject.toml"
+      - "src/**"
+      - "main.py"
       - ".github/workflows/docker-ci.yml"
   push:
     branches: [main]
     paths:
       - "Dockerfile"
       - "pyproject.toml"
+      - "src/**"
+      - "main.py"
       - ".github/workflows/docker-ci.yml"
   # Same reason as ci.yml: a re-run after a flake or a base-image change,
   # short of pushing an empty commit.

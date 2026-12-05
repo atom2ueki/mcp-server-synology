@@ -10,7 +10,8 @@ WORKDIR /app
 # are pycryptodome, plus transitively pydantic-core, rpds-py and cryptography
 # (via mcp -> pyjwt[crypto]); each publishes cp313 or cp39-abi3 manylinux
 # wheels for linux/amd64 and linux/arm64, so none of them builds in this
-# layer. The direct dependencies in pyproject.toml are all pure Python.
+# layer. Most direct dependencies are pure Python; `websockets` is the
+# exception and is covered by the same rule.
 #
 # If a dependency ever does need compiling, use a builder stage and copy the
 # wheel into the runtime stage. Do not install gcc here: it pulls in
@@ -18,7 +19,9 @@ WORKDIR /app
 # findings in the Trivy scan of 1.9.0.
 #
 # .github/workflows/docker-ci.yml builds both platforms and asserts the image
-# has no compiler and no dev headers, so this cannot drift back silently.
+# has no compiler and no dev headers, so a later edit cannot reintroduce them
+# unnoticed. It runs when the Dockerfile or anything it copies changes; it does
+# not watch for a re-tagged base image.
 
 # Install the project and its dependencies from pyproject.toml (single source
 # of truth). mcp>=2.0.0 ships starlette, uvicorn, and sse-starlette, so one

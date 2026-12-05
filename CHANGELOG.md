@@ -10,8 +10,9 @@
   `pycryptodome` and the transitive `pydantic-core`/`rpds-py`/`cryptography`, resolves a prebuilt
   wheel on `linux/amd64` and `linux/arm64` — so the apt block is deleted rather than moved to a
   builder stage. A new `docker-ci.yml` workflow builds both platforms on a PR touching the
-  Dockerfile and asserts the image has no compiler and no dev headers, so this cannot drift back
-  silently. (#156)
+  Dockerfile or anything it copies, and asserts the image has no compiler and no dev headers.
+  It does not watch for a re-tagged base image, which is the separate base-refresh work item.
+  (#156)
 
 ### Fixed
 - **Audit `duration_ms` no longer reports a clock reading** — the pre-execution records that go
