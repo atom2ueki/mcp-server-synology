@@ -7,7 +7,8 @@ name: Docker image CI
 #
 # The paths cover the Dockerfile and everything it copies, so a change to any
 # of them is built and smoke-tested. What it does NOT cover is a re-tagged
-# base image: `python:3.13-slim` moving underneath us triggers no run here.
+# base image: `python:3.13-slim` moving underneath us triggers no run here,
+# and nothing tracks that as work either.
 #
 # Without this, the Dockerfile was never built outside a release: the publish
 # workflow only runs on tags and workflow_dispatch, so a PR could change the
@@ -81,31 +82,47 @@ jobs:
           tags: synology-mcp:ci-arm64
           cache-from: type=gha
 
-      # The property the Dockerfile change establishes: no compiler (gcc/cc)
-      # and no Debian build packages (libc6-dev/linux-libc-dev) in the runtime
-      # image. Python's own C headers from the base image are present and are
-      # not what this checks. Only the amd64 tag is run here; arm64 is built
-      # above to prove the install succeeds there.
-      - name: Assert no build toolchain in the image
+      # The properties the Dockerfile change establishes: no compiler and no
+      # Debian build package in the runtime image, and the non-root user the
+      # image promises. Python's own C headers from the base image are present
+      # and are not what this checks. Only the amd64 tag is run here; arm64 is
+      # built above to prove the install succeeds there.
+      - name: Assert the image properties hold
         run: |
           docker run --rm synology-mcp:ci-amd64 sh -ec '
-            if command -v gcc; then echo "gcc is present in the runtime image" >&2; exit 1; fi
-            if command -v cc; then echo "cc is present in the runtime image" >&2; exit 1; fi
-            if dpkg -l | grep -qE "linux-libc-dev|libc6-dev"; then
-              echo "development headers are present in the runtime image" >&2; exit 1
+            for cc in gcc g++ clang cc c++ make ld; do
+              if command -v "$cc"; then echo "$cc is present in the runtime image" >&2; exit 1; fi
+            done
+            # Exact package names: gcc-14-base and libgcc-s1 are runtime
+            # libraries the base image ships and are not build packages.
+            # [+] rather than \+ keeps the pattern inside double quotes,
+            # because this whole block is itself single-quoted.
+            if dpkg-query -W -f="\${Package}\\n" 2>/dev/null \
+              | grep -qE "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)\$"; then
+              echo "a build package is installed in the runtime image" >&2
+              dpkg-query -W -f="\${Package}\\n" | grep -E "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang)" >&2
+              exit 1
             fi
-            echo "no build toolchain in the image"
+            test "$(id -u)" = 1000
+            echo "no build toolchain, running as uid $(id -u)"
           '
 
-      # The entrypoint must actually work: main.py is the image's CMD and was
-      # previously covered by nothing -- ruff runs on src/ tests/, no test
-      # imports it, and pyproject's py-modules excludes it. A broken main.py
-      # built cleanly and published.
-      - name: Entrypoint parses and its imports resolve
+      # The entrypoint must actually work, so it is run, not just compiled.
+      # main.py is the image's CMD and was previously covered by nothing --
+      # ruff runs on src/ tests/, no test imports it, and pyproject's py-modules
+      # excludes it. Requiring it to reach tool registration catches a
+      # SyntaxError, a renamed or missing import, and an emptied __main__ guard
+      # alike; the credentials failure after that marker is expected here.
+      - name: Entrypoint starts the server
         run: |
           docker run --rm synology-mcp:ci-amd64 sh -ec '
-            python -m py_compile /app/main.py
-            python -c "import multiclient_bridge, mcp_server"
+            out="$(python /app/main.py 2>&1 || true)"
+            printf "%s\n" "$out"
+            printf "%s\n" "$out" | grep -q "tools registered"
+            if printf "%s\n" "$out" | grep -q "Traceback (most recent call last)"; then
+              echo "main.py failed with a Python traceback" >&2
+              exit 1
+            fi
             echo "entrypoint ok"
           '
 
