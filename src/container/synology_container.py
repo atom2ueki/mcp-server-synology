@@ -146,9 +146,10 @@ class SynologyContainer:
         ask again.
 
         The rule covers the container and image inventories, which scale with
-        the installation. `list_projects`, `list_networks` and `list_registries`
-        are small lookup lists and keep the retry -- they are also used as
-        helpers by write paths, where losing the retry would be a regression.
+        the installation. `list_projects` and `list_networks` are small and
+        double as lookup helpers for write paths (`_project_id`, `get_network`),
+        where losing the retry would be a regression; `list_registries` is small
+        on its own. All three keep the retry.
         """
         return self._make_request(
             self.container_api,

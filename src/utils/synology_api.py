@@ -179,6 +179,11 @@ class SynologyAPIClient:
     refreshes its local SID/token, and retries the call once. If no auth is
     registered (e.g. in standalone tests), the error is returned unchanged.
 
+    A call may opt out of the retry with `session_retry=False`, for a request
+    whose own cost is the risk. That skips the reissued request only — the
+    relogin above always runs, because it is what keeps the shared client's
+    SID live. See `list_containers` for the caller that uses it.
+
     Every failed response is annotated with the api/method/version that
     produced it, plus a description of the code where one is known — see
     `annotate_error`.
@@ -219,6 +224,10 @@ class SynologyAPIClient:
             use_post: Use POST instead of GET
             timeout: Seconds to wait for a response, or None to use the
                 client's request_timeout (see SynologyAPIClient.__init__).
+            session_retry: Reissue the call once after a session-lifecycle
+                error and a successful relogin. False skips only the reissue;
+                the relogin still runs. For a request whose own cost is the
+                risk (see `list_containers`).
 
         Returns:
             Dict with API response or error information

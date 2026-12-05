@@ -20,6 +20,10 @@
   found). `list_containers` and `list_images` now opt an unbounded list (`limit=-1`) out of that
   reissue only: the session is still recovered, so the caller gets the failure back with a live
   session rather than being stranded on an expired one, and the expensive work is not done twice.
+  That covers every whole-inventory listing — `synology_container_list`,
+  `synology_container_image_list`, `synology_container_health_summary`,
+  `synology_container_disk_usage`, the image-prune inventory, and the image lookup behind
+  `synology_container_image_delete`.
   Bounded pages and the small lookup lists (`list_projects`, `list_networks`, `list_registries`)
   keep the retry. This is the other half of #157's suggestion to avoid automatic retries of
   expensive inventory calls.
