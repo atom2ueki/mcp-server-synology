@@ -124,6 +124,19 @@ class TestRecord:
         )
         assert read_lines(log.path)[0]["error"] == "ToolFailureError: denied"
 
+    def test_unmeasured_duration_is_null(self, tmp_path):
+        # A record that is not a timed call -- an intent marker, or a refusal
+        # decided before anything ran -- has no duration to report. 0 would read
+        # as "took no time" and a clock reading as an absurd duration (#158).
+        log = make_log(tmp_path)
+        log.record(
+            tool="delete", arguments={"path": "/x"}, outcome="started",
+            duration_ms=None, risk="destructive", event="tool_intent",
+        )
+        entry = read_lines(log.path)[0]
+        assert "duration_ms" in entry
+        assert entry["duration_ms"] is None
+
     def test_file_is_owner_only(self, tmp_path):
         log = make_log(tmp_path)
         log.record(tool="list_directory", arguments={}, outcome="ok",

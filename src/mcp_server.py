@@ -880,14 +880,14 @@ class SynologyMCPServer:
         try:
             tool, handler = self._tool_registry[name]
         except KeyError:
-            self._record_audit(name, arguments, "unknown_tool", Risk.DESTRUCTIVE, 0.0)
+            self._record_audit(name, arguments, "unknown_tool", Risk.DESTRUCTIVE, None)
             raise ValueError(f"Unknown tool: {name}")
         if name in self._STRICT_ARG_TOOLS:
             refusal = self._reject_undeclared_arguments(name, arguments)
             if refusal:
                 self._record_audit(
                     name, arguments, "rejected_unknown_argument",
-                    risk_for(tool.annotations, name), 0.0,
+                    risk_for(tool.annotations, name), None,
                     error=refusal.get("error", {}).get("message", ""),
                 )
                 raise ToolFailureError(refusal)
@@ -897,7 +897,7 @@ class SynologyMCPServer:
             # An additive tool can escalate per call (overwrite=true). The
             # profile promises no destructive operations, so refuse before any
             # confirmation instead of letting an approved call through.
-            self._record_audit(name, arguments, "rejected_by_profile", risk, 0.0)
+            self._record_audit(name, arguments, "rejected_by_profile", risk, None)
             raise tool_failure(
                 "destructive_call_refused_by_profile",
                 f"'{name}' with these arguments is destructive, which tool profile "
@@ -916,14 +916,14 @@ class SynologyMCPServer:
                 code = exc.payload.get("error", {}).get("code", "")
                 if isinstance(code, str) and code.startswith("confirmation_"):
                     self._record_audit(
-                        name, arguments, code, risk, 0.0,
+                        name, arguments, code, risk, None,
                         error=exc.payload.get("error", {}).get("message", ""),
                         extra={"confirmation": code},
                     )
                 raise
             if isinstance(decision, types.InputRequiredResult):
                 self._record_audit(
-                    name, arguments, "confirmation_requested", risk, 0.0,
+                    name, arguments, "confirmation_requested", risk, None,
                     extra={"confirmation": "round-trip"},
                 )
                 return decision
@@ -940,7 +940,7 @@ class SynologyMCPServer:
                     tool=name,
                     arguments=arguments,
                     outcome="started",
-                    duration_ms=0.0,
+                    duration_ms=None,
                     risk=risk.value,
                     event="tool_intent",
                     extra={"confirmation": confirmation, "resolved_nas": target},
@@ -995,17 +995,29 @@ class SynologyMCPServer:
         arguments: dict,
         outcome: str,
         risk: Risk,
-        started: float,
+        started: Optional[float],
         *,
         error: str = "",
         extra: Optional[dict] = None,
     ) -> None:
-        """Append one audit line. Never raises: see `AuditLog.record`."""
+        """Append one audit line. Never raises: see `AuditLog.record`.
+
+        `started` is the `time.perf_counter()` reading the duration is measured
+        from, or `None` for a refusal decided during validation, where there was
+        nothing to time. Passing `0.0` here used to record the monotonic clock's
+        absolute reading as the duration (issue #158); `None` records an
+        unmeasured duration as null.
+
+        `started` is taken after the confirmation round-trip, so a destructive
+        call's duration covers its execution and not the wait for consent.
+        """
         self.audit.record(
             tool=name,
             arguments=arguments or {},
             outcome=outcome,
-            duration_ms=(time.perf_counter() - started) * 1000,
+            duration_ms=(
+                (time.perf_counter() - started) * 1000 if started is not None else None
+            ),
             risk=risk.value,
             error=error,
             extra=extra,
@@ -1593,7 +1605,7 @@ class SynologyMCPServer:
             tool="delete",
             arguments={"path": path},
             outcome="soft" if placement.get("soft_delete") else "hard",
-            duration_ms=0.0,
+            duration_ms=None,
             risk=Risk.DESTRUCTIVE.value,
             event="delete_placement",
             extra={
