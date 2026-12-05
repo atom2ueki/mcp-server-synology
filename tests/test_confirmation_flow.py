@@ -378,8 +378,10 @@ class TestDurationEncoding:
     value as the call's duration. The two direct `AuditLog.record` writes that
     are also not timed calls -- the `tool_intent` marker and `delete_placement`
     -- passed `duration_ms=0.0`, which reads as "took no time". These pin null
-    for all of them, and pin that a real call still reports a real number -- the
-    fix must not blanket-null them.
+    for the five `_record_audit` paths and for `tool_intent`; `delete_placement`
+    is changed the same way but is emitted from `_handle_delete`, which these
+    dispatch-level tests do not reach. They also pin that a real call still
+    reports a real number -- the fix must not blanket-null them.
     """
 
     def test_confirmation_request_has_no_duration(self, tmp_path):

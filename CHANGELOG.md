@@ -7,7 +7,7 @@
   through `_record_audit` (`unknown_tool`, `rejected_unknown_argument`, `rejected_by_profile`, the
   `confirmation_*` refusals and `confirmation_requested`) passed `started=0.0`, so it computed
   `(time.perf_counter() - 0.0) * 1000` and wrote the monotonic clock's absolute value as the
-  call's duration — around 1.1e9 ms on a host with 12 days of uptime. Two further records that are
+  call's duration — around 1.1e9 ms on a host with 12.8 days of uptime. Two further records that are
   not timed calls, `tool_intent` and `delete_placement`, were written directly with
   `duration_ms=0.0` and so read as "took no time". All of them now carry `duration_ms: null`.
   **This changes the audit log's shape for those records:** a consumer that assumed `duration_ms`
