@@ -140,8 +140,15 @@ class SynologyContainer:
         An unbounded list (`limit=-1`) makes DSM regenerate Container Manager
         profiles for every container it knows about, including ones created
         outside Container Manager (see the README note). That cost is why such
-        a request is never repeated after a session error: the caller would do
-        the work twice. A bounded page is cheap enough to retry.
+        a request is never reissued after a session error: the caller would do
+        the work twice. The session itself is still recovered, so the caller
+        gets the 106/107/119 back with a live session and can decide whether to
+        ask again.
+
+        The rule covers the container and image inventories, which scale with
+        the installation. `list_projects`, `list_networks` and `list_registries`
+        are small lookup lists and keep the retry -- they are also used as
+        helpers by write paths, where losing the retry would be a regression.
         """
         return self._make_request(
             self.container_api,
@@ -458,9 +465,11 @@ class SynologyContainer:
         """List Container Manager images.
 
         Same rule as `list_containers`: an unbounded list is a whole-inventory
-        call, so it is never repeated after a session error. The profile
-        regeneration documented in the README is observed behaviour of the
-        *container* list specifically; this one is unbounded work of its own.
+        call, so it is never reissued after a session error (the session is
+        still recovered). The profile regeneration documented in the README is
+        observed behaviour of the *container* list specifically; this one is
+        unbounded work of its own. `_image_by_name_tag`, and so `image_delete`,
+        goes through here with `limit=-1` and inherits the rule.
         """
         return self._make_request(
             self.image_api,

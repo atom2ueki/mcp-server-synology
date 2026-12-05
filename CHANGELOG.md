@@ -15,12 +15,14 @@
   container list. On a large installation that was observed to make DSM regenerate Container
   Manager profiles for 77 seconds and past the 60-second client timeout, including for containers
   created outside Container Manager. (#157)
-- **An unbounded inventory is no longer repeated after a session error** — the shared client
+- **A whole-inventory listing is no longer repeated after a session error** — the shared client
   reissues a request once when DSM answers 106/107/119 (session timeout, displaced, SID not
   found). `list_containers` and `list_images` now opt an unbounded list (`limit=-1`) out of that
-  reissue, so a slow whole-inventory call that trips one is not performed twice; the caller gets
-  the failure back instead. A bounded page still retries. This is the other half of #157's
-  suggestion to avoid automatic retries of expensive inventory calls.
+  reissue only: the session is still recovered, so the caller gets the failure back with a live
+  session rather than being stranded on an expired one, and the expensive work is not done twice.
+  Bounded pages and the small lookup lists (`list_projects`, `list_networks`, `list_registries`)
+  keep the retry. This is the other half of #157's suggestion to avoid automatic retries of
+  expensive inventory calls.
 - **Startup log distinguishes the two withholding filters** — it now reports how many tools
   `MCP_TOOL_PROFILE` withheld and how many `MCP_DISABLED_TOOL_DOMAINS` did, instead of one
   combined number under the profile label, which made `full` read as a contradiction when a

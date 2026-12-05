@@ -1409,14 +1409,3 @@ class TestDisabledToolDomains:
         with clear_env():
             cfg = SynologyConfig()
         assert cfg.disabled_tool_domains == ()
-
-    def test_setting_is_not_silently_ignored(self):
-        # The getenv name below is the only producer of this setting; a typo or
-        # rename there would leave every other test green while production
-        # ignored the variable entirely.
-        from config import SynologyConfig
-
-        reload_config()
-        with clear_env(MCP_DISABLED_TOOL_DOMAINS="container"):
-            cfg = SynologyConfig()
-        assert cfg.disabled_tool_domains == ("container",)

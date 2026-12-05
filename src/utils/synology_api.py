@@ -248,20 +248,22 @@ class SynologyAPIClient:
         # AttributeError escaping request() instead of a failure dict.
         error = result.get("error")
         code = error.get("code") if isinstance(error, dict) else None
-        # `session_retry=False` opts a call out of that reissue. It is for a
-        # request whose own cost is the risk: an unbounded Container Manager
-        # inventory already makes DSM regenerate profiles for every container
-        # (see the README note), so repeating it after a session error would do
-        # that work twice. The caller gets the 106/107/119 failure back and can
-        # decide what to do about it.
-        if session_retry and not result.get("success") and code in SESSION_EXPIRED_CODES:
+        if not result.get("success") and code in SESSION_EXPIRED_CODES:
             new_sid, new_token = _try_relogin(self.base_url, attempted_sid)
             if new_sid:
                 self.session_id = new_sid
                 self.syno_token = new_token
-                result = self._do_request(
-                    api, method, version, extra_params, use_post, effective_timeout
-                )
+                # `session_retry=False` skips only this reissue, never the
+                # recovery above it. The relogin is one small login request and
+                # is what keeps the shared client usable: without it a routine
+                # session expiry strands every later call on the dead SID. The
+                # reissue is the expensive half -- see `list_containers` -- and
+                # that is what an unbounded inventory gives up. The caller gets
+                # the 106/107/119 back with a live session underneath it.
+                if session_retry:
+                    result = self._do_request(
+                        api, method, version, extra_params, use_post, effective_timeout
+                    )
         return annotate_error(result, api, method, version)
 
     def _do_request(

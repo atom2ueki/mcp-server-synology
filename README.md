@@ -451,7 +451,7 @@ Container details are sanitized regardless of profile: `synology_container_get` 
 Three things follow.
 
 - These tools are classified read-only and are reachable even under `MCP_TOOL_PROFILE=read_only`. Their cost does not show in their risk tier.
-- The container client has a 60-second timeout and normally reissues a request once after a session-lifecycle error (106/107/119). An **unbounded** inventory opts out of that reissue, so a slow list that trips one is no longer performed twice — the caller gets the failure back instead. A bounded page is cheap enough to retry and still does.
+- The container client has a 60-second timeout and normally reissues a request once after a session-lifecycle error (106/107/119). The container and image inventories — `synology_container_health_summary`, `synology_container_disk_usage`, the image-prune inventory, and `synology_container_image_delete` via its image lookup — opt out of that **reissue** only. The session is still recovered, so the caller gets the failure back with a live session rather than being stranded on an expired one. The small lookup lists (`list_projects`, `list_networks`, `list_registries`) keep the retry.
 - If you manage containers another way (Portainer, compose on the host), disable the domain rather than relying on the model not to call it:
 
 ```bash

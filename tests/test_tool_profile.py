@@ -224,3 +224,27 @@ def test_domains_partition_the_catalog():
     in_domains = [s.name for specs in DOMAINS.values() for s in specs]
     assert sorted(in_domains) == sorted(catalog), "DOMAINS does not cover the catalog exactly"
     assert len(in_domains) == len(set(in_domains)), "a spec appears in two domains"
+
+
+def test_startup_log_names_each_filter_separately(monkeypatch, caplog):
+    """The two withholding causes must stay distinguishable in the log.
+
+    One combined number under the profile label made `full` read as a
+    contradiction when a domain was disabled.
+    """
+    import logging
+
+    from tools import DOMAINS
+
+    monkeypatch.setattr(config, "disabled_tool_domains", ("container",))
+    monkeypatch.setattr(config, "tool_profile", "full")
+    monkeypatch.setattr(config, "has_synology_credentials", lambda: False)
+    with caplog.at_level(logging.INFO):
+        srv = SynologyMCPServer()
+
+    n = len(DOMAINS["container"])
+    line = next(r.getMessage() for r in caplog.records if "tools registered" in r.getMessage())
+    assert f"(0 by profile, {n} by MCP_DISABLED_TOOL_DOMAINS)" in line
+    # The counters themselves must split, or the line is cosmetic.
+    assert srv._withheld_by_domain == n
+    assert srv._withheld_tools == srv._withheld_by_domain

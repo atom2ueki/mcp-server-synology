@@ -286,9 +286,12 @@ class SynologyMCPServer:
         {"create_file", "copy_file", "move_file", "synology_set_user"}
     )
     # Class defaults so an instance built via __new__ (tests) still registers;
-    # __init__ overrides both from config.
+    # __init__ overrides these. Every counter _register_all_tools touches needs
+    # one, or a __new__-built server raises AttributeError instead of
+    # registering.
     tool_profile = "full"
     _withheld_tools = 0
+    _withheld_by_domain = 0
 
     def _profile_allows(self, spec: ToolSpec) -> bool:
         """Whether the active profile exposes this tool at all.
