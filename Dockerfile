@@ -4,10 +4,14 @@ FROM python:3.13-slim
 # Set working directory
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
+# No build dependencies are installed. Every dependency in pyproject.toml
+# (filelock, pycryptodome, requests, mcp, python-dotenv, websockets) ships a
+# manylinux wheel for linux/amd64 and linux/arm64 on CPython 3.13, so nothing
+# compiles here and a compiler in the runtime image would only widen its attack
+# surface. Verified by building this image with the apt block removed on both
+# platforms: pycryptodome's C extension loads and AES round-trips without gcc.
+# Keep it that way -- if a dependency ever needs compiling, use a builder stage
+# and copy the wheel in, rather than installing gcc here.
 
 # Install the project and its dependencies from pyproject.toml (single source
 # of truth). mcp>=2.0.0 ships starlette, uvicorn, and sse-starlette, so one
