@@ -79,6 +79,22 @@ def _confirmation_gate_default_off(request, monkeypatch):
         monkeypatch.setattr(config_module.config, "confirm_mode", "off")
 
 
+# The same applies to MCP_DISABLED_TOOL_DOMAINS. A developer who sets the
+# documented variable in .env (which config reads at construction) would
+# otherwise break tests that assert on the catalog -- 73 of them across four
+# files -- for a reason they cannot see. Default it to nothing disabled; the
+# tests that exercise the filter set it themselves.
+@pytest.fixture(autouse=True)
+def _disabled_tool_domains_default_off(monkeypatch):
+    import mcp_server
+
+    monkeypatch.setattr(mcp_server.config, "disabled_tool_domains", ())
+    import config as config_module
+
+    if config_module.config is not mcp_server.config:
+        monkeypatch.setattr(config_module.config, "disabled_tool_domains", ())
+
+
 
 
 # Add src directory to Python path
