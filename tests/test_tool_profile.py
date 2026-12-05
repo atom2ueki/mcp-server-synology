@@ -196,6 +196,10 @@ class TestDisabledDomains:
     def test_empty_withholds_nothing_and_one_domain_withholds_exactly_its_tools(self, monkeypatch):
         from tools import DOMAINS
 
+        # Pin the profile: without it a documented MCP_TOOL_PROFILE=read_only
+        # withholds part of the container domain first and the deltas below
+        # no longer hold, while both filters are behaving correctly.
+        monkeypatch.setattr(config, "tool_profile", "full")
         monkeypatch.setattr(config, "disabled_tool_domains", ())
         baseline = SynologyMCPServer()
         base_names = set(baseline._tool_registry)

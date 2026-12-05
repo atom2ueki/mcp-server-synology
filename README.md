@@ -427,9 +427,9 @@ MCP_DISABLED_TOOL_DOMAINS=container,nfs
 | `session` | 4 | `synology_status`, `synology_list_nas`, `synology_login`, `synology_logout` |
 | `file_station` | 11 | File Station: files, folders, uploads, links |
 | `download_station` | 8 | Download Station tasks |
-| `health` | 13 | system health, storage, DSM/package status |
+| `health` | 13 | system health, storage, DSM/package status, **`synology_lun_list`/`synology_lun_get`** |
 | `update_security` | 9 | DSM update and hardening settings |
-| `iscsi` | 8 | LUNs and targets |
+| `iscsi` | 8 | LUN create/delete, and targets |
 | `container` | 34 | Container Manager: containers, projects, images, registries |
 | `nfs` | 4 | NFS exports |
 | `shares` | 1 | shared folders |
@@ -438,7 +438,7 @@ MCP_DISABLED_TOOL_DOMAINS=container,nfs
 
 Withheld means absent from `tools/list` and uncallable, same as a profile. The two filters compose: a tool must pass both. An unknown domain name aborts startup rather than silently filtering nothing, so a typo cannot leave the domain exposed.
 
-Two cautions. Disabling `session` also removes `synology_login`/`synology_logout`, so a server with `AUTO_LOGIN=false` and no stored credentials can do nothing; leave it out unless you know you want that. And disabling a domain is not a safety measure against a destructive tool in it — that is what the profiles and the confirmation gate are for.
+Two cautions. Disabling `session` also removes `synology_login`/`synology_logout`. Those are registered whenever auto-login is off **or** no credentials are stored, so the breakage is broader than it looks: a default `AUTO_LOGIN` deployment with no stored credentials is fully bricked too. Leave `session` out unless you know you want that. And disabling a domain is not a safety measure against a destructive tool in it — that is what the profiles and the confirmation gate are for.
 
 The case this exists for is a NAS where part of the stack is managed elsewhere and the Container Manager tools are an expensive, disruptive reach into it — see the note below.
 
@@ -451,7 +451,7 @@ Container details are sanitized regardless of profile: `synology_container_get` 
 Three things follow.
 
 - These tools are classified read-only and are reachable even under `MCP_TOOL_PROFILE=read_only`. Their cost does not show in their risk tier.
-- The container client has a 60-second timeout and normally reissues a request once after a session-lifecycle error (106/107/119). The container and image inventories — `synology_container_list`, `synology_container_image_list`, `synology_container_health_summary`, `synology_container_disk_usage`, the image-prune inventory, and `synology_container_image_delete` via its image lookup — opt out of that **reissue** only. The session is still recovered, so the caller gets the failure back with a live session rather than being stranded on an expired one. The small lookup lists (`list_projects`, `list_networks`, `list_registries`) keep the retry.
+- The container client has a 60-second timeout and normally reissues a request once after a session-lifecycle error (106/107/119). The container and image inventories — `synology_container_list`, `synology_container_image_list`, `synology_container_health_summary`, `synology_container_disk_usage`, the image-prune inventory, and `synology_container_image_delete` via its image lookup — opt out of that **reissue** only. A relogin is still attempted, so on a healthy connection the caller gets the failure back with a live session; if the relogin itself fails — an unreachable NAS, the case in the report above — the SID stays expired and the failure is returned as-is. The small lookup lists (`list_projects`, `list_networks`, `list_registries`) keep the retry.
 - If you manage containers another way (Portainer, compose on the host), disable the domain rather than relying on the model not to call it:
 
 ```bash

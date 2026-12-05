@@ -1403,9 +1403,15 @@ class TestDisabledToolDomains:
         assert cfg.disabled_tool_domains == ("container", "nfs")
 
     def test_absent_means_nothing_is_disabled(self):
-        from config import SynologyConfig
+        # Isolated from a developer's .env: without this, setting the variable
+        # env.example documents makes this test fail. Same convention as
+        # test_validate_config_no_credentials below.
+        import config as config_module
 
         reload_config()
         with clear_env():
-            cfg = SynologyConfig()
+            with patch("dotenv.load_dotenv"):
+                with patch.object(config_module.os.path, "exists", return_value=False):
+                    with patch.object(Path, "exists", return_value=False):
+                        cfg = config_module.SynologyConfig()
         assert cfg.disabled_tool_domains == ()

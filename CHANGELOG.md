@@ -8,8 +8,9 @@
   For a deployment that manages part of the NAS another way and does not want the MCP client
   able to reach it at all. Withheld means absent from `tools/list` and uncallable, same as a
   profile; the two filters compose. An unknown domain name aborts startup rather than silently
-  filtering nothing. This is the only way to stop the client calling the Container Manager tools,
-  which cannot be excluded by `MCP_TOOL_PROFILE` — see the new README note on their cost.
+  filtering nothing. `MCP_TOOL_PROFILE` alone cannot do this: `read_only` withholds 18 of the 34
+  container tools but leaves the 16 read-only ones — including the unbounded inventory — reachable.
+  See the new README note on their cost.
 - **README: Container Manager inventory is not a cheap read** — `synology_container_health_summary`,
   `synology_container_disk_usage` and the image-prune inventory ask DSM for its whole unbounded
   container list. On a large installation that was observed to make DSM regenerate Container
@@ -18,8 +19,10 @@
 - **A whole-inventory listing is no longer repeated after a session error** — the shared client
   reissues a request once when DSM answers 106/107/119 (session timeout, displaced, SID not
   found). `list_containers` and `list_images` now opt an unbounded list (`limit=-1`) out of that
-  reissue only: the session is still recovered, so the caller gets the failure back with a live
-  session rather than being stranded on an expired one, and the expensive work is not done twice.
+  reissue only: a relogin is still attempted, so on a healthy connection the caller gets the
+  failure back with a live session rather than being stranded on an expired one, and the expensive
+  work is not done twice. If the relogin itself fails, the SID stays expired and the failure is
+  returned unchanged.
   That covers every whole-inventory listing — `synology_container_list`,
   `synology_container_image_list`, `synology_container_health_summary`,
   `synology_container_disk_usage`, the image-prune inventory, and the image lookup behind
