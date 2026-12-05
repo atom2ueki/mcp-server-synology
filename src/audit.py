@@ -161,14 +161,20 @@ class AuditLog:
         tool: str,
         arguments: dict[str, Any],
         outcome: str,
-        duration_ms: float,
+        duration_ms: Optional[float],
         risk: str,
         error: str = "",
         event: str = "tool_call",
         extra: Optional[dict[str, Any]] = None,
         required: bool = False,
     ) -> None:
-        """Append a record; required intent records fail before an action runs."""
+        """Append a record; required intent records fail before an action runs.
+
+        `duration_ms` is `None` for a record that is not a timed call -- an
+        intent marker written before the action, or a refusal decided before
+        anything ran. `0` would read as "took no time" and a clock reading as
+        an absurd duration, so an unmeasured duration is null and nothing else.
+        """
         if not self.enabled:
             return
         entry = {
@@ -181,7 +187,7 @@ class AuditLog:
             "target": target_of(arguments),
             "args": redact(arguments),
             "outcome": outcome,
-            "duration_ms": round(duration_ms, 1),
+            "duration_ms": round(duration_ms, 1) if duration_ms is not None else None,
         }
         if error:
             entry["error"] = error[:MAX_VALUE_CHARS]

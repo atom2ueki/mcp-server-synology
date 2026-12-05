@@ -373,6 +373,7 @@ Every tool call appends a JSON result record to `logs/audit.jsonl` — the tool,
 ```
 
 - **Fail closed for destructive calls.** Before a tool classified `destructive` runs, the server persists and flushes a `tool_intent` record. If it cannot, the call is refused with `audit_unavailable` — an unrecorded destructive action is not allowed to happen. Set `MCP_AUDIT=false` only if you deliberately want no trail (and no such protection).
+- **`duration_ms` is a measurement or `null`.** Records that are not timed calls — the `tool_intent` marker, and refusals decided during validation (`unknown_tool`, `rejected_unknown_argument`, `rejected_by_profile`, `confirmation_*`) — carry `null`. `0` would read as "took no time", and these paths used to record the monotonic clock's absolute reading instead (a `duration_ms` of ~1.1e9 on a machine with 12 days of uptime).
 - **Best effort after the fact.** If the append fails after an action already ran, the loss is reported on stderr and the tool result is unchanged.
 - **Secrets are masked by key name** (`password`, `passwd`, `token`, `api_key`, `session`, `sid`, `chap_password`, …); long values such as file bodies are truncated to 512 characters.
 - **Rotation** is size-based: `audit.jsonl` → `.1` … `.5` by default.
