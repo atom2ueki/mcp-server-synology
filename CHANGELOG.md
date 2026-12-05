@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Added
+- **`MCP_DISABLED_TOOL_DOMAINS`** — withhold whole tool domains from the catalog,
+  comma-separated `tools/<domain>.py` module names (`MCP_DISABLED_TOOL_DOMAINS=container,nfs`).
+  For a deployment that manages part of the NAS another way and does not want the MCP client
+  able to reach it at all. Withheld means absent from `tools/list` and uncallable, same as a
+  profile; the two filters compose. An unknown domain name aborts startup rather than silently
+  filtering nothing. This is the only way to stop the client calling the Container Manager tools,
+  which cannot be excluded by `MCP_TOOL_PROFILE` — see the new README note on their cost.
+- **README: Container Manager inventory is not a cheap read** — `synology_container_health_summary`,
+  `synology_container_disk_usage` and the image-prune inventory ask DSM for its whole unbounded
+  container list. On a large installation that was observed to make DSM regenerate Container
+  Manager profiles for 77 seconds and past the 60-second client timeout, including for containers
+  created outside Container Manager. The note also records that the container client's one
+  transparent re-login retry will perform such an inventory twice. (#157)
+
 ### Fixed
 - **Audit `duration_ms` no longer reports a clock reading** — the pre-execution records that go
   through `_record_audit` (`unknown_tool`, `rejected_unknown_argument`, `rejected_by_profile`, the

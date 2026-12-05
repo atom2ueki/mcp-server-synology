@@ -416,7 +416,49 @@ It applies to `create_directory`, `create_file`, `copy_file`, `move_file`, `rena
 
 `MCP_TOOL_PROFILE` decides which tools exist at all: `full` (default), `no_destructive` (read-only + additive only) or `read_only`. Dispatch applies the profile a second time: a listed additive tool that a call's arguments make destructive is refused before confirmation. No shipped tool has that shape today — every tool `risk_for` can escalate is withheld at registration — so this guards future tools rather than changing any current one. Filtering happens at registration, so a withheld tool is not listed and cannot be called — stronger than a client-side deny list, and useful when an agent should monitor a NAS without changing it. The startup log names the profile and the number of withheld tools. Session tools (`synology_login`/`synology_logout`) stay available in every profile: they change no NAS data and are the only way to read anything when auto-login is off.
 
+**`MCP_DISABLED_TOOL_DOMAINS`** drops whole domains of tools from the catalog, for a deployment that manages part of the NAS another way and does not want the client able to reach it at all. Values are `tools/<domain>.py` module names, comma-separated:
+
+```bash
+MCP_DISABLED_TOOL_DOMAINS=container,nfs
+```
+
+| Domain | Tools | Covers |
+|---|---|---|
+| `session` | 4 | `synology_status`, `synology_list_nas`, `synology_login`, `synology_logout` |
+| `file_station` | 11 | File Station: files, folders, uploads, links |
+| `download_station` | 8 | Download Station tasks |
+| `health` | 13 | system health, storage, DSM/package status |
+| `update_security` | 9 | DSM update and hardening settings |
+| `iscsi` | 8 | LUNs and targets |
+| `container` | 34 | Container Manager: containers, projects, images, registries |
+| `nfs` | 4 | NFS exports |
+| `shares` | 1 | shared folders |
+| `reverse_proxy` | 6 | Login Portal reverse proxy |
+| `users` | 11 | users and groups |
+
+Withheld means absent from `tools/list` and uncallable, same as a profile. The two filters compose: a tool must pass both. An unknown domain name aborts startup rather than silently filtering nothing, so a typo cannot leave the domain exposed.
+
+Two cautions. Disabling `session` also removes `synology_login`/`synology_logout`, so a server with `AUTO_LOGIN=false` and no stored credentials can do nothing; leave it out unless you know you want that. And disabling a domain is not a safety measure against a destructive tool in it — that is what the profiles and the confirmation gate are for.
+
+The case this exists for is a NAS where part of the stack is managed elsewhere and the Container Manager tools are an expensive, disruptive reach into it — see the note below.
+
 Container details are sanitized regardless of profile: `synology_container_get` keeps environment variable **names** (`env_keys`) and drops their values, because DSM returns database passwords and tokens in `Config.Env` and `profile.env_variables`.
+
+#### Container Manager inventory is not a cheap read
+
+`synology_container_health_summary`, `synology_container_disk_usage` and the image-prune inventory each ask DSM for its **whole** container list (`SYNO.Docker.Container` `list`, unbounded). On a large installation that is expensive and DSM-side: against ~90 containers a report observed DSM regenerating Container Manager profiles — including for containers created outside Container Manager — for 77 seconds and continuing after the 60-second client timeout, alongside DNS timeouts on the NAS.
+
+Three things follow.
+
+- These tools are classified read-only and are reachable even under `MCP_TOOL_PROFILE=read_only`. Their cost does not show in their risk tier.
+- The container client has a 60-second timeout and one transparent re-login retry on a session-lifecycle error, so a slow inventory that trips 106/107/119 is performed **twice**.
+- If you manage containers another way (Portainer, compose on the host), disable the domain rather than relying on the model not to call it:
+
+```bash
+MCP_DISABLED_TOOL_DOMAINS=container
+```
+
+We have not established that a bounded or paginated request avoids the regeneration, so this is a warning about observed DSM behaviour rather than a fix for it. Prefer `synology_container_get` for one container over an inventory call.
 
 ### Deletes go to a trash folder when the share can host one
 

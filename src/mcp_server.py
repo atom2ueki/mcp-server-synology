@@ -42,7 +42,7 @@ from paths import (
 )
 from tool_policy import Risk, risk_for
 from tool_safety import fence_content
-from tools import ALL_TOOLS, LOGIN_TOOL, LOGOUT_TOOL
+from tools import ALL_TOOLS, DOMAINS, LOGIN_TOOL, LOGOUT_TOOL
 from tools._common import ToolSpec
 from trash import (
     TrashPolicy,
@@ -339,12 +339,42 @@ class SynologyMCPServer:
         Order is preserved from `tools.ALL_TOOLS` because it is what tools/list
         reports. Login/logout exist only when auto-login cannot establish a
         session; they are additive but exempt from profile filtering.
+
+        A domain named in `MCP_DISABLED_TOOL_DOMAINS` is withheld before the
+        profile filter runs, so it is absent from tools/list and uncallable.
         """
+        withheld = self._disabled_tool_names()
         for spec in ALL_TOOLS:
+            if spec.name in withheld:
+                self._withheld_tools += 1
+                continue
             self._register_tool(spec)
         if not config.auto_login or not config.has_synology_credentials():
             for spec in (LOGIN_TOOL, LOGOUT_TOOL):
+                if spec.name in withheld:
+                    self._withheld_tools += 1
+                    continue
                 self._register_tool(spec)
+
+    def _disabled_tool_names(self) -> set:
+        """Names held by a disabled domain.
+
+        An unknown domain name is a configuration error, not a silently empty
+        filter: dropping the name would leave the domain exposed when the
+        operator asked for it to be withheld, and the typo would only surface
+        later as a surprise.
+        """
+        unknown = [d for d in config.disabled_tool_domains if d not in DOMAINS]
+        if unknown:
+            raise ValueError(
+                f"Unknown tool domain(s) in MCP_DISABLED_TOOL_DOMAINS: {', '.join(unknown)}. "
+                f"Valid domains: {', '.join(sorted(DOMAINS))}"
+            )
+        return {
+            spec.name
+            for domain in config.disabled_tool_domains
+            for spec in DOMAINS[domain]
+        }
 
     def _get_tool_definitions(self):
         """Get tool definitions from the registry."""
