@@ -80,7 +80,11 @@ jobs:
           context: .
           platforms: linux/arm64
           tags: synology-mcp:ci-arm64
+          # Written as well as read: the cache entries are per-architecture, so
+          # reading only the amd64 step's cache did nothing and the emulated
+          # half -- the slow one -- rebuilt cold on every run.
           cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       # The properties the Dockerfile change establishes: no compiler and no
       # Debian build package in the runtime image, and the non-root user the
@@ -100,31 +104,30 @@ jobs:
             if dpkg-query -W -f="\${Package}\\n" 2>/dev/null \
               | grep -qE "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)\$"; then
               echo "a build package is installed in the runtime image" >&2
-              dpkg-query -W -f="\${Package}\\n" | grep -E "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang)" >&2
+              dpkg-query -W -f="\${Package}\\n" | grep -E "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)$" >&2
               exit 1
             fi
             test "$(id -u)" = 1000
             echo "no build toolchain, running as uid $(id -u)"
           '
 
-      # The entrypoint must actually work, so it is run, not just compiled.
-      # main.py is the image's CMD and was previously covered by nothing --
-      # ruff runs on src/ tests/, no test imports it, and pyproject's py-modules
-      # excludes it. Requiring it to reach tool registration catches a
-      # SyntaxError, a renamed or missing import, and an emptied __main__ guard
-      # alike; the credentials failure after that marker is expected here.
-      - name: Entrypoint starts the server
+      # The image's own CMD must work, so this runs it with no command
+      # override -- `python /app/main.py` here would let a wrong CMD pass.
+      # Requiring it to reach tool registration catches a SyntaxError, a
+      # renamed or missing import, an emptied __main__ guard and a broken CMD
+      # alike. The credentials failure after that marker is expected: there is
+      # none in CI. This stops at registration, so a break in the transport
+      # wiring after it is not covered here.
+      - name: Image CMD reaches tool registration
         run: |
-          docker run --rm synology-mcp:ci-amd64 sh -ec '
-            out="$(python /app/main.py 2>&1 || true)"
-            printf "%s\n" "$out"
-            printf "%s\n" "$out" | grep -q "tools registered"
-            if printf "%s\n" "$out" | grep -q "Traceback (most recent call last)"; then
-              echo "main.py failed with a Python traceback" >&2
-              exit 1
-            fi
-            echo "entrypoint ok"
-          '
+          out="$(docker run --rm synology-mcp:ci-amd64 2>&1 || true)"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -qE '[1-9][0-9]* tools registered'
+          if printf '%s\n' "$out" | grep -q 'Traceback (most recent call last)'; then
+            echo 'the image CMD failed with a Python traceback' >&2
+            exit 1
+          fi
+          echo 'entrypoint ok'
 
       # Smoke test: the app imports and a compiled dependency loads its C
       # extension. If a dependency ever needed building in place, pip install
