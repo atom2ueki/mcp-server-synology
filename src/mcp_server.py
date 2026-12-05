@@ -1002,11 +1002,14 @@ class SynologyMCPServer:
     ) -> None:
         """Append one audit line. Never raises: see `AuditLog.record`.
 
-        `started` is the `time.perf_counter()` reading taken when the call began,
-        or `None` for a record written before there was anything to time -- a
-        refusal decided during validation, or an intent marker. Passing `0.0`
-        here used to record the monotonic clock's absolute reading as the
-        duration (issue #158); `None` records an unmeasured duration as null.
+        `started` is the `time.perf_counter()` reading the duration is measured
+        from, or `None` for a refusal decided during validation, where there was
+        nothing to time. Passing `0.0` here used to record the monotonic clock's
+        absolute reading as the duration (issue #158); `None` records an
+        unmeasured duration as null.
+
+        `started` is taken after the confirmation round-trip, so a destructive
+        call's duration covers its execution and not the wait for consent.
         """
         self.audit.record(
             tool=name,

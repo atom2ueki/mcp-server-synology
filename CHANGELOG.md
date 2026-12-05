@@ -3,14 +3,16 @@
 ## [Unreleased]
 
 ### Fixed
-- **Audit `duration_ms` no longer reports a clock reading** — records that are not timed calls
-  (`tool_intent`, `unknown_tool`, `rejected_unknown_argument`, `rejected_by_profile`, the
-  `confirmation_*` refusals and `confirmation_requested`) passed `started=0.0`, so
-  `_record_audit` computed `(time.perf_counter() - 0.0) * 1000` and wrote the monotonic clock's
-  absolute value as the call's duration — around 1.1e9 ms on a host with 12 days of uptime. Those
-  records now carry `duration_ms: null`. **This changes the audit log's shape for those records:**
-  a consumer that assumed `duration_ms` is always a number will now see `null`. Timed calls are
-  unaffected. (#158)
+- **Audit `duration_ms` no longer reports a clock reading** — the pre-execution records that go
+  through `_record_audit` (`unknown_tool`, `rejected_unknown_argument`, `rejected_by_profile`, the
+  `confirmation_*` refusals and `confirmation_requested`) passed `started=0.0`, so it computed
+  `(time.perf_counter() - 0.0) * 1000` and wrote the monotonic clock's absolute value as the
+  call's duration — around 1.1e9 ms on a host with 12 days of uptime. Two further records that are
+  not timed calls, `tool_intent` and `delete_placement`, were written directly with
+  `duration_ms=0.0` and so read as "took no time". All of them now carry `duration_ms: null`.
+  **This changes the audit log's shape for those records:** a consumer that assumed `duration_ms`
+  is always a number will now see `null`. The `ok`/`error` records of a completed call are
+  unaffected and still report a measured duration. (#158)
 - **Tool profiles hold at dispatch, not only at registration** — `_dispatch_tool` now applies
   `MCP_TOOL_PROFILE` a second time, so a listed additive tool that a call's arguments make
   destructive is refused before the confirmation prompt instead of running once approved. No
