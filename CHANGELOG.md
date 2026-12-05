@@ -6,12 +6,12 @@
 - **No compiler or build headers in the Docker image** — `gcc` was installed directly in the
   final `python:3.13-slim` stage, so a compiler and `linux-libc-dev`/`libc6-dev` shipped in every
   published image. `linux-libc-dev` carried all three CRITICAL findings in the Trivy scan of
-  1.9.0. Nothing in the project compiles — every package, including the upstream-compiled
-  `pycryptodome` and the transitive `pydantic-core`/`rpds-py`/`cryptography`, resolves a prebuilt
-  wheel on `linux/amd64` and `linux/arm64` — so the apt block is deleted rather than moved to a
-  builder stage. A new `docker-ci.yml` workflow builds both platforms on a PR touching the
-  Dockerfile or anything it copies, and asserts the image has no compiler and no dev headers.
-  It does not watch for a re-tagged base image, which is the separate base-refresh work item.
+  1.9.0. Nothing in the project compiles — every package pip resolves, direct and transitive,
+  comes from a prebuilt wheel on `linux/amd64` and `linux/arm64` — so the apt block is deleted
+  rather than moved to a builder stage. A new `docker-ci.yml` workflow builds both platforms on a
+  PR touching the Dockerfile, `.dockerignore` or anything the Dockerfile copies, and asserts the
+  image has no compiler and no development headers. It does not watch for a re-tagged base image,
+  which is the separate base-refresh work item, and it does not scan for vulnerabilities.
   (#156)
 
 ### Fixed

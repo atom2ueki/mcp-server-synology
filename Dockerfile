@@ -5,23 +5,19 @@ FROM python:3.13-slim
 WORKDIR /app
 
 # No build dependencies are installed, so no compiler and no development
-# headers ship in the runtime image. Nothing here compiles: pip resolves
-# prebuilt wheels on both published platforms. The upstream-compiled packages
-# are pycryptodome, plus transitively pydantic-core, rpds-py and cryptography
-# (via mcp -> pyjwt[crypto]); each publishes cp313 or cp39-abi3 manylinux
-# wheels for linux/amd64 and linux/arm64, so none of them builds in this
-# layer. Most direct dependencies are pure Python; `websockets` is the
-# exception and is covered by the same rule.
+# headers ship in the runtime image. Nothing here compiles: every package pip
+# resolves -- direct and transitive -- comes from a prebuilt wheel on both
+# published platforms (linux/amd64, linux/arm64), including the upstream-
+# compiled ones. That is a property of the resolver's output, not of a list
+# kept here: naming the packages in a comment was tried and the list drifted
+# wrong three times while remaining true. What is true is the build, and
+# docker-ci.yml rebuilds both platforms and asserts the image has no compiler
+# and no dev headers on anything this file copies.
 #
 # If a dependency ever does need compiling, use a builder stage and copy the
 # wheel into the runtime stage. Do not install gcc here: it pulls in
 # libc6-dev and linux-libc-dev, and the latter carried all three CRITICAL
 # findings in the Trivy scan of 1.9.0.
-#
-# .github/workflows/docker-ci.yml builds both platforms and asserts the image
-# has no compiler and no dev headers, so a later edit cannot reintroduce them
-# unnoticed. It runs when the Dockerfile or anything it copies changes; it does
-# not watch for a re-tagged base image.
 
 # Install the project and its dependencies from pyproject.toml (single source
 # of truth). mcp>=2.0.0 ships starlette, uvicorn, and sse-starlette, so one
