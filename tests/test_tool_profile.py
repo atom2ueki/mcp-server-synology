@@ -124,8 +124,10 @@ def test_no_destructive_refuses_an_escalated_additive_call(monkeypatch):
     from tests.test_confirmation_flow import FakeContext
 
     monkeypatch.setattr(tool_policy, "_OVERWRITE_TOOLS", frozenset({"escalating_additive"}))
+    calls = []
 
     async def reached(arguments):
+        calls.append(arguments)
         return ["reached the handler"]
 
     srv = server_for("no_destructive", monkeypatch)
@@ -141,3 +143,13 @@ def test_no_destructive_refuses_an_escalated_additive_call(monkeypatch):
                 FakeContext(),
             )
         )
+    assert calls == []  # refused before the handler ran, not after it
+
+    # The same tool without the escalating argument stays additive and must run:
+    # without this half, a guard that refuses every call under a restricted
+    # profile would still satisfy the assertion above.
+    result = asyncio.run(
+        srv._dispatch_tool("escalating_additive", {"path": "/media/a.bin"}, FakeContext())
+    )
+    assert result == ["reached the handler"]
+    assert len(calls) == 1
