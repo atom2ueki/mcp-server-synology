@@ -4,10 +4,24 @@ FROM python:3.13-slim
 # Set working directory
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
+# No build dependencies are installed, so no compiler and no development
+# headers ship in the runtime image. Nothing here compiles: pip resolves
+# prebuilt wheels on both published platforms. The upstream-compiled packages
+# are pycryptodome, plus transitively pydantic-core, rpds-py and cryptography
+# (via mcp -> pyjwt[crypto]); each publishes cp313 or cp39-abi3 manylinux
+# wheels for linux/amd64 and linux/arm64, so none of them builds in this
+# layer. Most direct dependencies are pure Python; `websockets` is the
+# exception and is covered by the same rule.
+#
+# If a dependency ever does need compiling, use a builder stage and copy the
+# wheel into the runtime stage. Do not install gcc here: it pulls in
+# libc6-dev and linux-libc-dev, and the latter carried all three CRITICAL
+# findings in the Trivy scan of 1.9.0.
+#
+# .github/workflows/docker-ci.yml builds both platforms and asserts the image
+# has no compiler and no dev headers, so a later edit cannot reintroduce them
+# unnoticed. It runs when the Dockerfile or anything it copies changes; it does
+# not watch for a re-tagged base image.
 
 # Install the project and its dependencies from pyproject.toml (single source
 # of truth). mcp>=2.0.0 ships starlette, uvicorn, and sse-starlette, so one
@@ -45,4 +59,4 @@ ENV PYTHONPATH=/app
 
 # Default command - supports both stdio (Claude/Cursor) and WebSocket (Xiaozhi) modes
 # Mode is controlled by ENABLE_XIAOZHI environment variable
-CMD ["python", "main.py"] 
+CMD ["python", "main.py"]

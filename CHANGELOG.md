@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Security
+- **No compiler or build headers in the Docker image** — `gcc` was installed directly in the
+  final `python:3.13-slim` stage, so a compiler and `linux-libc-dev`/`libc6-dev` shipped in every
+  published image. `linux-libc-dev` carried all three CRITICAL findings in the Trivy scan of
+  1.9.0. Nothing in the project compiles — every package, including the upstream-compiled
+  `pycryptodome` and the transitive `pydantic-core`/`rpds-py`/`cryptography`, resolves a prebuilt
+  wheel on `linux/amd64` and `linux/arm64` — so the apt block is deleted rather than moved to a
+  builder stage. A new `docker-ci.yml` workflow builds both platforms on a PR touching the
+  Dockerfile or anything it copies, and asserts the image has no compiler and no dev headers.
+  It does not watch for a re-tagged base image, which is the separate base-refresh work item.
+  (#156)
+
 ### Fixed
 - **Audit `duration_ms` no longer reports a clock reading** — the pre-execution records that go
   through `_record_audit` (`unknown_tool`, `rejected_unknown_argument`, `rejected_by_profile`, the
