@@ -20,8 +20,9 @@ on:
   # spread the load off the top of the hour.
   schedule:
     - cron: "23 6 * * 1"
-  # To check by hand, and to test a change to this file: the schedule only
-  # ever runs the copy on the default branch.
+  # To check by hand. GitHub only offers the dispatch for a workflow file that
+  # is on the default branch, so a change to this file cannot be exercised
+  # before it merges; run its script locally against a Dockerfile instead.
   workflow_dispatch:
 
 # Read-only: this job reads the Dockerfile and asks Docker Hub two questions.
@@ -43,22 +44,28 @@ jobs:
         run: |
           set -euo pipefail
 
-          from=$(grep -m1 '^FROM ' Dockerfile)
+          from=$(grep -m1 '^FROM ' Dockerfile) \
+            || { echo "::error::Dockerfile has no FROM line"; exit 1; }
           image=${from#FROM }
           pinned_tag=${image%@*}
           pinned=${image#*@}
-          if [ -z "$pinned_tag" ] || [ "$pinned" = "$image" ]; then
-            echo "::error::Dockerfile FROM line is not tag@digest: $from"
+          if [[ ! "$pinned_tag" =~ ^[a-zA-Z0-9._/-]+:[[:alnum:]._-]+$ \
+                || ! "$pinned" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Dockerfile FROM line is not exactly image:tag@sha256:<64 hex>: $from"
             exit 1
           fi
           # python:3.13.18-slim -> python:3.13-slim, the tag that follows the
           # newest 3.13.x release. Derived so it cannot drift from the pin.
           minor_tag=$(sed -E 's/^([^:]+:[0-9]+\.[0-9]+)\.[0-9]+(.*)$/\1\2/' <<< "$pinned_tag")
+          if [ "$minor_tag" = "$pinned_tag" ]; then
+            echo "::error::cannot derive the minor tag from $pinned_tag: expected a full x.y.z version"
+            exit 1
+          fi
 
           digest() {
             docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' \
               | jq -r .digest \
-              || { echo "::error::could not resolve $1 on the registry"; exit 1; }
+              || { echo "::error::could not resolve $1 on the registry (outage or rate limit, not drift)" >&2; exit 1; }
           }
 
           live_tag=$(digest "$pinned_tag")
@@ -71,14 +78,15 @@ jobs:
           if [ "$live_tag" != "$pinned" ]; then
             drift=1
             echo "::error::the pinned tag $pinned_tag was rebuilt: a base-image security update without a new Python release. Dependabot may not raise a PR for this."
-          elif [ "$live_minor" != "$pinned" ]; then
+          fi
+          if [ "$live_minor" != "$live_tag" ]; then
             drift=1
-            echo "::error::$minor_tag no longer points at the pin: a newer 3.13.x release exists and Dependabot has not raised its PR."
+            echo "::error::$minor_tag no longer points at the pin: a newer 3.13.x release is out and its PR is not merged."
           fi
           if [ "$drift" = 1 ]; then
-            cat <<'EOF'
+            cat <<EOF
           The base image is frozen at the pin until the Dockerfile is updated. To do that by hand:
-            docker buildx imagetools inspect python:3.13-slim
+            docker buildx imagetools inspect $minor_tag
           then update the tag and digest on the Dockerfile FROM line in a PR. docker-ci.yml builds, scans and smoke-tests it.
           EOF
             exit 1
