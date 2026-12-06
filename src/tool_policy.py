@@ -31,12 +31,19 @@ _OVERWRITE_TOOLS = frozenset({"create_file", "copy_file", "move_file"})
 
 
 def risk_for(
-    annotations: types.ToolAnnotations,
+    annotations: types.ToolAnnotations | None,
     tool_name: str,
     arguments: dict[str, Any] | None = None,
 ) -> Risk:
-    """Risk of one call, from its tool's declared hints."""
+    """Risk of one call, from its tool's declared hints.
+
+    `types.Tool.annotations` is Optional, and an omitted annotation carries the
+    protocol's default, which for a write is destructive -- the same rule as an
+    omitted `destructiveHint` handled below.
+    """
     if tool_name in _OVERWRITE_TOOLS and (arguments or {}).get("overwrite"):
+        return Risk.DESTRUCTIVE
+    if annotations is None:
         return Risk.DESTRUCTIVE
     if tool_name == "synology_set_user" and "password" in (arguments or {}):
         return Risk.DESTRUCTIVE

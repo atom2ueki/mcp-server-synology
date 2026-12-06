@@ -63,11 +63,17 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      # The project's runtime dependencies, so mypy can see the real types of
-      # mcp, requests and the rest instead of falling back to Any.
+      # The project and its runtime dependencies, so mypy sees the real types
+      # of mcp, pycryptodome and the rest instead of falling back to Any.
+      # Resolving internal imports to the source rather than to the installed
+      # copy depends on `src/` having no `__init__.py`: with one, mypy names
+      # these modules `src.*` while the source imports them as `tools.*`, and
+      # `ignore_missing_imports` turns all 47 of those imports into Any.
       - run: pip install ".[test]"
-      # Pinned for the same reason ruff is: an unpinned mypy gains checks on
-      # its own release schedule and turns a green PR red with no code change.
+      # Pinned so the checker itself does not gain rules on its own release
+      # schedule. It does not pin the dependencies mypy reads types from --
+      # `mcp>=2.2.0` is unbounded, and a new mcp-types release changing a model
+      # can still turn this job red with no change to the code.
       - run: pip install mypy==2.4.1
       - run: mypy src/
 

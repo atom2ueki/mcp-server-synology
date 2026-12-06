@@ -692,9 +692,9 @@ class SynologyMCPServer:
             logger.warning("No Synology credentials configured")
             return
 
-        nas_names = config.get_nas_names()
+        # A List[str] normally; [None] marks the legacy single-NAS .env case.
+        nas_names: list[Optional[str]] = list(config.get_nas_names())
         if not nas_names:
-            # Legacy single-NAS from .env
             nas_names = [None]
 
         success_count = 0
