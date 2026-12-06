@@ -79,20 +79,27 @@ def _confirmation_gate_default_off(request, monkeypatch):
         monkeypatch.setattr(config_module.config, "confirm_mode", "off")
 
 
-# The same applies to MCP_DISABLED_TOOL_DOMAINS. A developer who sets the
-# documented variable in .env (which config reads at construction) would
-# otherwise break tests that assert on the catalog -- 73 of them across four
-# files -- for a reason they cannot see. Default it to nothing disabled; the
-# tests that exercise the filter set it themselves.
+# Any documented switch that changes the tool catalog leaks in the same way:
+# config reads .env at construction, so a developer who sets one there breaks
+# every test that asserts on the catalog, for a reason they cannot see. Pin the
+# catalog-affecting defaults here so the suite is hermetic; a test exercising a
+# switch sets it itself, and its monkeypatch runs after this fixture so it wins.
+#
+# MCP_DISABLED_TOOL_DOMAINS was 73 tests across four files; MCP_TOOL_PROFILE
+# (read_only) was 132 across seven. Both singletons are patched for the same
+# reason as the confirmation gate above: tests/test_config.py reloads the
+# config module, after which `from config import config` is a fresh object.
 @pytest.fixture(autouse=True)
-def _disabled_tool_domains_default_off(monkeypatch):
+def _catalog_settings_are_hermetic(monkeypatch):
+    import config as config_module
     import mcp_server
 
-    monkeypatch.setattr(mcp_server.config, "disabled_tool_domains", ())
-    import config as config_module
-
+    targets = [mcp_server.config]
     if config_module.config is not mcp_server.config:
-        monkeypatch.setattr(config_module.config, "disabled_tool_domains", ())
+        targets.append(config_module.config)
+    for cfg in targets:
+        monkeypatch.setattr(cfg, "disabled_tool_domains", ())
+        monkeypatch.setattr(cfg, "tool_profile", "full")
 
 
 
