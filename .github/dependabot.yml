@@ -16,3 +16,17 @@ updates:
     labels:
       - "dependencies"
       - "github-actions"
+  # Base-image refresh: see the Dockerfile header. Dependabot follows the 3.13.x
+  # patch releases of the pinned base image, not a newer Python minor, which
+  # ci.yml's matrix (3.11-3.13) does not test.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "docker"
