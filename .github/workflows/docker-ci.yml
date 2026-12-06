@@ -71,8 +71,8 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: synology-mcp:ci-amd64
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=docker-ci-amd64
+          cache-to: type=gha,mode=max,scope=docker-ci-amd64
 
       - name: Build (linux/arm64)
         uses: docker/build-push-action@v7
@@ -80,11 +80,13 @@ jobs:
           context: .
           platforms: linux/arm64
           tags: synology-mcp:ci-arm64
-          # Written as well as read: the cache entries are per-architecture, so
-          # reading only the amd64 step's cache did nothing and the emulated
-          # half -- the slow one -- rebuilt cold on every run.
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # A scope per platform. GHA's cache backend keys everything under
+          # one default scope, so two builds in a job overwrite each other's
+          # index and both end up importing the wrong one -- cold every run.
+          # The shared default is also what docker-publish.yml reads, so
+          # leaving it shared here evicted the release build's cache too.
+          cache-from: type=gha,scope=docker-ci-arm64
+          cache-to: type=gha,mode=max,scope=docker-ci-arm64
 
       # The properties the Dockerfile change establishes: no compiler and no
       # Debian build package in the runtime image, and the non-root user the
@@ -100,11 +102,31 @@ jobs:
             # Exact package names: gcc-14-base and libgcc-s1 are runtime
             # libraries the base image ships and are not build packages.
             # [+] rather than \+ keeps the pattern inside double quotes,
-            # because this whole block is itself single-quoted.
-            if dpkg-query -W -f="\${Package}\\n" 2>/dev/null \
-              | grep -qE "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)\$"; then
-              echo "a build package is installed in the runtime image" >&2
-              dpkg-query -W -f="\${Package}\\n" | grep -E "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)$" >&2
+            # because this whole block is itself single-quoted. dpkg-query is
+            # required, not assumed: without it the pipeline matches nothing
+            # and the guard would pass on an image it had not checked.
+            # The list is captured first so the query status is checked on its
+            # own. Piping straight into grep takes the pipeline status from
+            # grep, so a query that exists but fails (permission denied,
+            # corrupt db) yields an empty list that matches nothing and the
+            # guard passes on an image it never checked.
+            #
+            # The explicit -f is not optional: bare `dpkg-query -W` prints
+            # ${binary:Package}, which qualifies every Multi-Arch: same package
+            # as e.g. libc6-dev:amd64, and the anchored alternation below would
+            # never match it. linux-libc-dev is Arch: all and prints
+            # unqualified, so an image with both would still fail and hide the
+            # hole -- verified against a libc6-dev-only control image.
+            #
+            # No apostrophes anywhere in this block: one closes the sh -ec
+            # single quotes and leaks the rest of the script to the outer
+            # shell. That has broken this workflow twice.
+            pkgs="$(dpkg-query -W -f="\${Package}\n")" \
+              || { echo "dpkg-query failed; this guard cannot check build packages" >&2; exit 1; }
+            pat="^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)\$"
+            if printf "%s\\n" "$pkgs" | grep -qE "$pat"; then
+              echo "a build package is installed in the runtime image:" >&2
+              printf "%s\\n" "$pkgs" | grep -E "$pat" >&2
               exit 1
             fi
             test "$(id -u)" = 1000
