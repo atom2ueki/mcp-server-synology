@@ -71,8 +71,8 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: synology-mcp:ci-amd64
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=docker-ci-amd64
+          cache-to: type=gha,mode=max,scope=docker-ci-amd64
 
       - name: Build (linux/arm64)
         uses: docker/build-push-action@v7
@@ -80,11 +80,13 @@ jobs:
           context: .
           platforms: linux/arm64
           tags: synology-mcp:ci-arm64
-          # Written as well as read: the cache entries are per-architecture, so
-          # reading only the amd64 step's cache did nothing and the emulated
-          # half -- the slow one -- rebuilt cold on every run.
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # A scope per platform. GHA's cache backend keys everything under
+          # one default scope, so two builds in a job overwrite each other's
+          # index and both end up importing the wrong one -- cold every run.
+          # The shared default is also what docker-publish.yml reads, so
+          # leaving it shared here evicted the release build's cache too.
+          cache-from: type=gha,scope=docker-ci-arm64
+          cache-to: type=gha,mode=max,scope=docker-ci-arm64
 
       # The properties the Dockerfile change establishes: no compiler and no
       # Debian build package in the runtime image, and the non-root user the
@@ -100,7 +102,11 @@ jobs:
             # Exact package names: gcc-14-base and libgcc-s1 are runtime
             # libraries the base image ships and are not build packages.
             # [+] rather than \+ keeps the pattern inside double quotes,
-            # because this whole block is itself single-quoted.
+            # because this whole block is itself single-quoted. dpkg-query is
+            # required, not assumed: without it the pipeline matches nothing
+            # and the guard would pass on an image it had not checked.
+            command -v dpkg-query >/dev/null \
+              || { echo "dpkg-query is missing; this guard cannot check build packages" >&2; exit 1; }
             if dpkg-query -W -f="\${Package}\\n" 2>/dev/null \
               | grep -qE "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)\$"; then
               echo "a build package is installed in the runtime image" >&2

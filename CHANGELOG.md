@@ -52,7 +52,7 @@
   shipped tool has that shape today (every tool `risk_for` can escalate is annotated destructive
   and withheld at registration); the guard keeps the profile's promise when one is added.
 ### Security
-- **No compiler or build headers in the Docker image** — `gcc` was installed directly in the
+- **No compiler or build packages in the Docker image** — `gcc` was installed directly in the
   final `python:3.13-slim` stage, so a compiler and `linux-libc-dev`/`libc6-dev` shipped in every
   published image. `linux-libc-dev` carried all three CRITICAL findings in the Trivy scan of
   1.9.0. Nothing in the project compiles — every package pip resolves, direct and transitive,

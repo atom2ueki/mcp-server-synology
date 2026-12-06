@@ -210,6 +210,9 @@ class SynologyMCPServer:
         # Two filters withhold here and an operator needs to tell them apart:
         # `MCP_TOOL_PROFILE=full` with a domain disabled would otherwise read
         # as "full, N withheld", which contradicts what `full` means.
+        # The wording below is a contract with .github/workflows/docker-ci.yml,
+        # which greps "<N> tools registered" to confirm the image CMD reached
+        # registration. Change both together; CI goes red otherwise.
         logger.info(
             "Tool profile %s: %d tools registered, %d withheld (%d by profile, %d by MCP_DISABLED_TOOL_DOMAINS)",
             self.tool_profile,
