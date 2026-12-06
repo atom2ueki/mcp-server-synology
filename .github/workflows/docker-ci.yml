@@ -133,6 +133,47 @@ jobs:
             echo "no build toolchain, running as uid $(id -u)"
           '
 
+      # Scan the image this PR would publish. Fails on CRITICAL only: the
+      # pre-change image carried 240 HIGH (issue #156), so a HIGH gate would be
+      # red from the first run and teach everyone to ignore it. Measured on this
+      # image: 0 CRITICAL, 59 HIGH. The HIGH count goes to the job summary as an
+      # observation until the base catches up.
+      - name: Scan the image for CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: synology-mcp:ci-amd64
+          severity: CRITICAL
+          format: table
+          exit-code: "1"
+          # A CRITICAL with no upstream fix still blocks: "nobody has patched
+          # it yet" is not a reason to ship it.
+          ignore-unfixed: false
+
+      - name: Record the HIGH count
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: synology-mcp:ci-amd64
+          severity: HIGH
+          format: json
+          output: trivy-high.json
+          exit-code: "0"
+
+      - name: Summarise HIGH findings
+        if: always()
+        run: |
+          if [ -f trivy-high.json ]; then
+            total="$(jq '[.Results[]?.Vulnerabilities // [] | length] | add // 0' trivy-high.json)"
+            {
+              echo '### Image vulnerabilities'
+              echo
+              echo "- CRITICAL: gated — see the scan step"
+              echo "- HIGH: ${total} (reported, not gated)"
+              echo
+              echo 'The HIGH gate stays off until the count is sustainable; see #156.'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # The image's own CMD must work, so this runs it with no command
       # override -- `python /app/main.py` here would let a wrong CMD pass.
       # Requiring it to reach tool registration catches a SyntaxError, a
