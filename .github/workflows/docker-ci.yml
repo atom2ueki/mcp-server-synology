@@ -7,8 +7,9 @@ name: Docker image CI
 #
 # The paths cover the Dockerfile and everything it copies, so a change to any
 # of them is built and smoke-tested. What it does NOT cover on its own is a
-# re-tagged base image; that is handled by the digest pin in the Dockerfile,
-# whose header explains the mechanism.
+# re-tagged base image. The Dockerfile pins its base and Dependabot raises a PR
+# when a new release of it appears; the Dockerfile header explains the mechanism
+# and its limits.
 #
 # Without this, the Dockerfile was never built outside a release: the publish
 # workflow only runs on tags and workflow_dispatch, so a PR could change the
