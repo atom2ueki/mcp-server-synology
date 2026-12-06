@@ -50,6 +50,33 @@ jobs:
       - run: pip install ruff==0.16.9
       - run: ruff check src/ tests/
 
+  types:
+    name: mypy
+    runs-on: ubuntu-latest
+    # Seconds of work once the package is installed; 5 minutes means something
+    # is wrong, not slow.
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # The project and its runtime dependencies, so mypy sees the real types
+      # of mcp, pycryptodome and the rest instead of falling back to Any.
+      # Resolving internal imports to the source rather than to the installed
+      # copy depends on `src/` having no `__init__.py`: with one, mypy names
+      # these modules `src.*` while the source imports them as `tools.*`, and
+      # `ignore_missing_imports` turns all 47 of those imports into Any.
+      - run: pip install ".[test]"
+      # Pinned so the checker itself does not gain rules on its own release
+      # schedule. It does not pin the dependencies mypy reads types from --
+      # `mcp>=2.2.0` is unbounded, and a new mcp-types release changing a model
+      # can still turn this job red with no change to the code.
+      - run: pip install mypy==2.4.1
+      - run: mypy src/
+
   test:
     name: pytest (py${{ matrix.python-version }})
     runs-on: ubuntu-latest

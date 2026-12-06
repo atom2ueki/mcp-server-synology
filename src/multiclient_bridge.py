@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 if TYPE_CHECKING:
     from mcp_server import SynologyMCPServer
 
+import mcp.types as types
 import websockets
 
 from audit import is_secret_key
@@ -197,6 +198,26 @@ class MCPBridge:
                         },
                     }
 
+                if isinstance(result, types.InputRequiredResult):
+                    # Not reachable today: this path passes no request context,
+                    # so _confirm_destructive fails closed instead of asking.
+                    # Guarded so a future caller cannot iterate a non-list and
+                    # so the failure is a clear refusal rather than a TypeError.
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "result": {
+                            "isError": True,
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": f"{tool_name} needs confirmation, which this bridge "
+                                    "cannot collect. Use the stdio or HTTP transport.",
+                                }
+                            ],
+                        },
+                    }
+
                 return {
                     "jsonrpc": "2.0",
                     "id": request_id,
@@ -222,8 +243,14 @@ class MCPBridge:
                 "error": {"code": -32603, "message": f"Internal error: {str(e)}"},
             }
 
-    async def _handle_message(self, message: str, client_type: str) -> Optional[str]:
-        """Handle incoming message from any client."""
+    async def _handle_message(self, message: str | bytes, client_type: str) -> Optional[str]:
+        """Handle incoming message from any client.
+
+        A websocket frame arrives as `str` or `bytes` depending on the client
+        and the frame. `json.loads` takes either and applies its own encoding
+        detection, so the payload is passed through rather than decoded here --
+        decoding would reject a BOM-prefixed frame that used to parse.
+        """
         try:
             data = json.loads(message)
             method = data.get("method", "unknown")

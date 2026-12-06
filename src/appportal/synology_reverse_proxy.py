@@ -27,7 +27,7 @@ ACCESS_CONTROL_API = "SYNO.Core.AppPortal.AccessControl"
 
 # DSM encodes an endpoint's protocol as an integer.
 _PROTOCOL_CODES = {"HTTP": 0, "HTTPS": 1}
-_PROTOCOL_NAMES = {code: name for name, code in _PROTOCOL_CODES.items()}
+_PROTOCOL_NAMES: Dict[int, str] = {code: name for name, code in _PROTOCOL_CODES.items()}
 
 # The header pair DSM's own "WebSocket" preset inserts into customize_headers.
 WEBSOCKET_HEADERS = (
@@ -85,11 +85,19 @@ def _not_found(method: str, uuid: str) -> Dict[str, Any]:
     }
 
 
+def _protocol_name(code: Any) -> Any:
+    """DSM's numeric protocol code as its name; anything else passed through."""
+    if not isinstance(code, int):
+        return code
+    return _PROTOCOL_NAMES.get(code, code)
+
+
 def _describe(result: Dict[str, Any]) -> Dict[str, Any]:
     """Add this API's own error descriptions where DSM sent only a number."""
     error = result.get("error")
     if not result.get("success") and isinstance(error, dict) and "message" not in error:
-        description = REVERSE_PROXY_ERRORS.get(error.get("code"))
+        code = error.get("code")
+        description = REVERSE_PROXY_ERRORS.get(code) if isinstance(code, int) else None
         if description:
             error["message"] = description
     return result
@@ -220,12 +228,12 @@ def normalize_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         "uuid": entry.get("UUID") or entry.get("uuid"),
         "description": entry.get("description", ""),
         "source": {
-            "protocol": _PROTOCOL_NAMES.get(frontend.get("protocol"), frontend.get("protocol")),
+            "protocol": _protocol_name(frontend.get("protocol")),
             "hostname": frontend.get("fqdn", ""),
             "port": frontend.get("port"),
         },
         "destination": {
-            "protocol": _PROTOCOL_NAMES.get(backend.get("protocol"), backend.get("protocol")),
+            "protocol": _protocol_name(backend.get("protocol")),
             "hostname": backend.get("fqdn", ""),
             "port": backend.get("port"),
         },

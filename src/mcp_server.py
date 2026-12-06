@@ -347,7 +347,10 @@ class SynologyMCPServer:
         tool = types.Tool(
             name=spec.name,
             description=description,
-            inputSchema=spec.schema,
+            # Field name, not the `inputSchema` wire alias: pydantic accepts
+            # both (populate_by_name), and only this one is visible to a type
+            # checker. The serialized output is identical either way.
+            input_schema=spec.schema,
             # Hints, not enforcement: a client may ignore them. The server's own
             # guards are risk_for() in _dispatch_tool and the audit pre-flight.
             # A copy per registration so one assignment cannot reclassify a bucket.
@@ -689,9 +692,9 @@ class SynologyMCPServer:
             logger.warning("No Synology credentials configured")
             return
 
-        nas_names = config.get_nas_names()
+        # A List[str] normally; [None] marks the legacy single-NAS .env case.
+        nas_names: list[Optional[str]] = list(config.get_nas_names())
         if not nas_names:
-            # Legacy single-NAS from .env
             nas_names = [None]
 
         success_count = 0

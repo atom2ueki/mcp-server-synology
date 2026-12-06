@@ -74,7 +74,13 @@ class SynologyFileStation:
         auth = get_auth_for_url(self.base_url)
         if auth is None or not auth.relogin(stale_session_id):
             return False
-        self.session_id = auth.current_session_id
+        # A successful relogin sets both, but they are Optional on the auth
+        # object; check rather than trust, so a half-completed relogin cannot
+        # leave this client holding None as its SID.
+        new_session_id = auth.current_session_id
+        if new_session_id is None:
+            return False
+        self.session_id = new_session_id
         self.syno_token = auth.current_syno_token
         return True
 

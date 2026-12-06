@@ -1,1 +1,0 @@
-# MCP Synology Server Package
