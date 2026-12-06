@@ -75,6 +75,36 @@ jobs:
       # `mcp>=2.2.0` is unbounded, and a new mcp-types release changing a model
       # can still turn this job red with no change to the code.
       - run: pip install mypy==2.4.1
+      # The layout the resolution depends on, asserted rather than assumed.
+      # mypy re-roots from every *ancestor* of src/, not just src/ itself: an
+      # __init__.py at src/ makes the modules src.*, one at the repo root makes
+      # them <checkout>.src.*, and either way every internal import resolves to
+      # nothing, ignore_missing_imports hides it, and this job goes back to
+      # checking nothing cross-module while reporting success. The .pyi forms
+      # re-root identically.
+      - name: Assert the layout mypy depends on
+        run: |
+          for f in __init__.py __init__.pyi src/__init__.py src/__init__.pyi; do
+            if [ -e "$f" ]; then
+              echo "$f exists. mypy would re-root from it, name these modules"
+              echo "after it, and stop checking anything cross-module while this"
+              echo 'job reports success. Remove it.'
+              exit 1
+            fi
+          done
+          # First-level source directories must be regular packages. Without an
+          # __init__.py mypy reports the file twice under different module
+          # names and exits 2. Nested directories are fine either way -- mypy
+          # treats them as namespace packages and still checks them.
+          for d in src/*/; do
+            # Only real packages: __pycache__, logs/ and *.egg-info have no .py.
+            ls "$d"*.py >/dev/null 2>&1 || continue
+            if [ ! -f "${d}__init__.py" ]; then
+              echo "${d} has .py files but no __init__.py; mypy exits 2 without one" >&2
+              exit 1
+            fi
+          done
+          echo 'layout ok'
       - run: mypy src/
 
   test:
