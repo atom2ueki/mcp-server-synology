@@ -84,10 +84,12 @@ jobs:
           if [ "$live_tag" != "$pinned" ]; then
             drift=1
             echo "::error::the pinned tag $pinned_tag was rebuilt: a base-image security update without a new Python release. Dependabot may not raise a PR for this."
-            cat <<EOF
+            if [ "$live_minor" = "$live_tag" ]; then
+              cat <<EOF
           To update: keep the tag and put its current digest on the Dockerfile FROM line in a PR:
             FROM $pinned_tag@$live_tag
           EOF
+            fi
           fi
           if [ "$live_minor" != "$live_tag" ]; then
             drift=1
