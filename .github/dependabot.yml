@@ -16,3 +16,13 @@ updates:
     labels:
       - "dependencies"
       - "github-actions"
+  # The base image is pinned by digest in the Dockerfile, so Dependabot opens a
+  # PR (which runs docker-ci.yml) whenever python:3.13-slim is re-pushed.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "docker"

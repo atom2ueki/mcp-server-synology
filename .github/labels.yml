@@ -48,3 +48,18 @@
 - name: wontfix
   description: Working as intended or out of scope. Will not be addressed.
   color: "ffffff"
+
+# ---- DEPENDENCIES ---- (Dependabot PRs; .github/dependabot.yml names these)
+# Dependabot drops a label it cannot find on the repo, so these must exist.
+- name: dependencies
+  description: Pull request updates a dependency (pip, GitHub Actions, or base image digest).
+  color: "0366d6"
+- name: python
+  description: Pull request updates a Python (pip) dependency.
+  color: "3776ab"
+- name: github-actions
+  description: Pull request updates a GitHub Action version.
+  color: "2088ff"
+- name: docker
+  description: Pull request updates the pinned base image digest.
+  color: "2496ed"

@@ -1,5 +1,11 @@
 # Dockerfile for Synology MCP Server
-FROM python:3.13-slim
+#
+# The base image is pinned by digest on purpose: `python:3.13-slim` is a
+# floating tag, so without the digest nothing tracks re-pushes of it. Dependabot
+# (.github/dependabot.yml, docker ecosystem) opens a PR that bumps the digest
+# when the tag moves, and docker-ci.yml builds, scans and smoke-tests the result.
+# To update by hand: `docker buildx imagetools inspect python:3.13-slim`.
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 # Set working directory
 WORKDIR /app
