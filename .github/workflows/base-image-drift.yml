@@ -1,0 +1,106 @@
+name: Base image drift check
+
+# Weekly check that the Docker base image pin is still what its tags point at.
+#
+# The Dockerfile pins a full version tag and digest, and Dependabot raises a PR
+# when a new 3.13.x release appears. What Dependabot is not guaranteed to do is
+# notice a rebuild of the SAME tag -- a Debian security update that moves the
+# digest without a new Python release -- because dependabot-core can treat an
+# unchanged tag as up to date. Python 3.13 is in security maintenance, so these
+# rebuilds are the channel most base security fixes arrive through.
+#
+# This workflow only reports. On drift it fails the run and prints the manual
+# update; the update itself is an ordinary Dockerfile PR, which docker-ci.yml
+# builds, scans and smoke-tests. It deliberately does not open the PR itself: a
+# pull request created with GITHUB_TOKEN leaves docker-ci.yml's run waiting for
+# someone to approve it, and the job would need write permissions it has no use
+# for.
+on:
+  # Weekly, like the Dependabot schedule. The day and hour are fixed only to
+  # spread the load off the top of the hour.
+  schedule:
+    - cron: "23 6 * * 1"
+  # To check by hand. GitHub only offers the dispatch for a workflow file that
+  # is on the default branch, so a change to this file cannot be exercised
+  # before it merges; run its script locally against a Dockerfile instead.
+  workflow_dispatch:
+
+# Read-only: this job reads the Dockerfile and asks Docker Hub two questions.
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    name: pinned base image matches its tags
+    runs-on: ubuntu-latest
+    # Two registry lookups. Anything past 5 minutes means something is wrong.
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Compare the pin with the registry
+        run: |
+          set -euo pipefail
+
+          from=$(grep -m1 '^FROM ' Dockerfile) \
+            || { echo "::error::Dockerfile has no FROM line"; exit 1; }
+          image=${from#FROM }
+          pinned_tag=${image%@*}
+          pinned=${image#*@}
+          if [[ ! "$pinned_tag" =~ ^[a-zA-Z0-9._/-]+:[[:alnum:]._-]+$ \
+                || ! "$pinned" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Dockerfile FROM line is not exactly image:tag@sha256:<64 hex>: $from"
+            exit 1
+          fi
+          # python:3.13.18-slim -> python:3.13-slim, the tag that follows the
+          # newest 3.13.x release. Derived so it cannot drift from the pin.
+          minor_tag=$(sed -E 's/^([^:]+:[0-9]+\.[0-9]+)\.[0-9]+(.*)$/\1\2/' <<< "$pinned_tag")
+          if [ "$minor_tag" = "$pinned_tag" ]; then
+            echo "::error::cannot derive the minor tag from $pinned_tag: expected a full x.y.z version"
+            exit 1
+          fi
+
+          # The default output's `Digest:` line is the multi-arch index digest,
+          # the same value the pin holds. No --format: on current buildx a format
+          # makes it load every platform's manifest and config first, about
+          # fifteen registry requests instead of one, and unauthenticated
+          # Docker Hub requests are what this job can run out of.
+          digest() {
+            docker buildx imagetools inspect "$1" \
+              | sed -n 's/^Digest:[[:space:]]*//p' \
+              | { read -r d; [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] && echo "$d"; } \
+              || { echo "::error::could not resolve $1 on the registry (outage or rate limit, not drift)" >&2; exit 1; }
+          }
+
+          live_tag=$(digest "$pinned_tag")
+          live_minor=$(digest "$minor_tag")
+          echo "pinned:        $pinned_tag@$pinned"
+          echo "$pinned_tag now: $live_tag"
+          echo "$minor_tag now: $live_minor"
+
+          drift=0
+          if [ "$live_tag" != "$pinned" ]; then
+            drift=1
+            echo "::error::the pinned tag $pinned_tag was rebuilt: a base-image security update without a new Python release. Dependabot may not raise a PR for this."
+            if [ "$live_minor" = "$live_tag" ]; then
+              cat <<EOF
+          To update: keep the tag and put its current digest on the Dockerfile FROM line in a PR:
+            FROM $pinned_tag@$live_tag
+          EOF
+            fi
+          fi
+          if [ "$live_minor" != "$live_tag" ]; then
+            drift=1
+            echo "::error::$minor_tag no longer points at the pin: a newer 3.13.x release is out and its PR is not merged."
+            cat <<EOF
+          To update: find the newest 3.13.x-slim tag on Docker Hub ($minor_tag points at it) and pin its full tag and digest on the Dockerfile FROM line in a PR. Do not pin $minor_tag itself: the FROM guard needs x.y.z.
+            docker buildx imagetools inspect $minor_tag
+          EOF
+          fi
+          if [ "$drift" = 1 ]; then
+            echo "The base image is frozen at the pin until that PR merges; docker-ci.yml builds, scans and smoke-tests it."
+            exit 1
+          fi
+          echo "pin is current."

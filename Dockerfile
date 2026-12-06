@@ -6,8 +6,9 @@
 # digest -- arrives as a PR, and docker-ci.yml builds, scans and smoke-tests it.
 # The digest pins the build exactly. A rebuild of the SAME tag (a Debian
 # security update without a new Python patch) may or may not raise a Dependabot
-# PR; dependabot-core can treat an unchanged tag as up to date. To check by
-# hand: `docker buildx imagetools inspect python:3.13-slim`.
+# PR; dependabot-core can treat an unchanged tag as up to date.
+# base-image-drift.yml checks the pin against the registry weekly and fails
+# when it has drifted; that workflow's header explains why it only reports.
 FROM python:3.13.18-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 # Set working directory
