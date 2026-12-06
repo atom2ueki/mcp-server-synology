@@ -108,10 +108,19 @@ class SynologyContainer:
         api: str,
         version: int,
         method: str,
+        *,
+        session_retry: bool = True,
         **params: Any,
     ) -> Dict[str, Any]:
-        """Make a request to a Container Manager API."""
-        return self._api.post(api, method, version, params or None)
+        """Make a request to a Container Manager API.
+
+        `session_retry` reaches the shared client; see
+        `SynologyAPIClient.request` for why an expensive call opts out of the
+        transparent reissue after a session error.
+        """
+        return self._api.post(
+            api, method, version, params or None, session_retry=session_retry
+        )
 
     def _container_name_request(self, method: str, name: str) -> Dict[str, Any]:
         """Call a name-based container method."""
@@ -126,11 +135,27 @@ class SynologyContainer:
     def list_containers(
         self, offset: int = 0, limit: int = -1, container_type: str = "all"
     ) -> Dict[str, Any]:
-        """List Container Manager containers."""
+        """List Container Manager containers.
+
+        An unbounded list (`limit=-1`) makes DSM regenerate Container Manager
+        profiles for every container it knows about, including ones created
+        outside Container Manager (see the README note). That cost is why such
+        a request is never reissued after a session error: the caller would do
+        the work twice. The session itself is still recovered, so the caller
+        gets the 106/107/119 back with a live session and can decide whether to
+        ask again.
+
+        The rule covers the container and image inventories, which scale with
+        the installation. `list_projects` and `list_networks` are small and
+        double as lookup helpers for write paths (`_project_id`, `get_network`),
+        where losing the retry would be a regression; `list_registries` is small
+        on its own. All three keep the retry.
+        """
         return self._make_request(
             self.container_api,
             self.container_version,
             "list",
+            session_retry=limit != -1,
             offset=str(offset),
             limit=str(limit),
             type=container_type,
@@ -438,11 +463,20 @@ class SynologyContainer:
     def list_images(
         self, offset: int = 0, limit: int = -1, show_dsm: bool = False
     ) -> Dict[str, Any]:
-        """List Container Manager images."""
+        """List Container Manager images.
+
+        Same rule as `list_containers`: an unbounded list is a whole-inventory
+        call, so it is never reissued after a session error (the session is
+        still recovered). The profile regeneration documented in the README is
+        observed behaviour of the *container* list specifically; this one is
+        unbounded work of its own. `_image_by_name_tag`, and so `image_delete`,
+        goes through here with `limit=-1` and inherits the rule.
+        """
         return self._make_request(
             self.image_api,
             self.image_version,
             "list",
+            session_retry=limit != -1,
             offset=str(offset),
             limit=str(limit),
             show_dsm=json.dumps(show_dsm),

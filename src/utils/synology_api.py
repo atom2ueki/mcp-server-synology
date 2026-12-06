@@ -179,6 +179,11 @@ class SynologyAPIClient:
     refreshes its local SID/token, and retries the call once. If no auth is
     registered (e.g. in standalone tests), the error is returned unchanged.
 
+    A call may opt out of the retry with `session_retry=False`, for a request
+    whose own cost is the risk. That skips the reissued request only — the
+    relogin above always runs, because it is what keeps the shared client's
+    SID live. See `list_containers` for the caller that uses it.
+
     Every failed response is annotated with the api/method/version that
     produced it, plus a description of the code where one is known — see
     `annotate_error`.
@@ -207,6 +212,7 @@ class SynologyAPIClient:
         extra_params: Optional[Dict] = None,
         use_post: bool = False,
         timeout: Optional[int] = None,
+        session_retry: bool = True,
     ) -> Dict[str, Any]:
         """Make an authenticated API call to /webapi/entry.cgi.
 
@@ -218,6 +224,10 @@ class SynologyAPIClient:
             use_post: Use POST instead of GET
             timeout: Seconds to wait for a response, or None to use the
                 client's request_timeout (see SynologyAPIClient.__init__).
+            session_retry: Reissue the call once after a session-lifecycle
+                error and a successful relogin. False skips only the reissue;
+                the relogin still runs. For a request whose own cost is the
+                risk (see `list_containers`).
 
         Returns:
             Dict with API response or error information
@@ -252,9 +262,17 @@ class SynologyAPIClient:
             if new_sid:
                 self.session_id = new_sid
                 self.syno_token = new_token
-                result = self._do_request(
-                    api, method, version, extra_params, use_post, effective_timeout
-                )
+                # `session_retry=False` skips only this reissue, never the
+                # recovery above it. The relogin is one small login request and
+                # is what keeps the shared client usable: without it a routine
+                # session expiry strands every later call on the dead SID. The
+                # reissue is the expensive half -- see `list_containers` -- and
+                # that is what an unbounded inventory gives up. The caller gets
+                # the 106/107/119 back with a live session underneath it.
+                if session_retry:
+                    result = self._do_request(
+                        api, method, version, extra_params, use_post, effective_timeout
+                    )
         return annotate_error(result, api, method, version)
 
     def _do_request(
@@ -328,9 +346,18 @@ class SynologyAPIClient:
         version: int = 1,
         extra_params: Optional[Dict] = None,
         timeout: Optional[int] = None,
+        session_retry: bool = True,
     ) -> Dict[str, Any]:
-        """Make a POST request to the API."""
-        return self.request(api, method, version, extra_params, use_post=True, timeout=timeout)
+        """Make a POST request to the API. See `request` for `session_retry`."""
+        return self.request(
+            api,
+            method,
+            version,
+            extra_params,
+            use_post=True,
+            timeout=timeout,
+            session_retry=session_retry,
+        )
 
     def post_stream(
         self, api: str, method: str, version: int = 1, extra_params: Optional[Dict] = None

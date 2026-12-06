@@ -5,6 +5,8 @@ the same `ToolSpec`, so there is no second table to keep in sync. Adding a tool
 is adding one spec; forgetting its classification is impossible.
 """
 
+from typing import Dict
+
 from tools._common import ADDITIVE, DESTRUCTIVE, READ_ONLY, ToolSpec
 from tools.container import TOOLS as _CONTAINER
 from tools.download_station import TOOLS as _DOWNLOAD_STATION
@@ -33,6 +35,25 @@ _ALL = (
     *_USERS,
 )
 
+#: Tool domains, keyed by the `tools/<domain>.py` module name. A deployment
+#: that manages part of the NAS another way -- Docker through Portainer, say --
+#: can drop one domain's tools from the catalog entirely. The names are the
+#: module names so there is no second vocabulary to keep in sync, and an
+#: unknown name is a configuration error rather than a silently empty filter.
+DOMAINS: Dict[str, tuple[ToolSpec, ...]] = {
+    "session": (*_SESSION, LOGIN_TOOL, LOGOUT_TOOL),
+    "file_station": _FILE_STATION,
+    "download_station": _DOWNLOAD_STATION,
+    "health": _HEALTH,
+    "update_security": _UPDATE_SECURITY,
+    "iscsi": _ISCSI,
+    "container": _CONTAINER,
+    "nfs": _NFS,
+    "shares": _SHARES,
+    "reverse_proxy": _REVERSE_PROXY,
+    "users": _USERS,
+}
+
 # Session specs stay out of ALL_TOOLS but share the namespace; a duplicate
 # would silently shadow one registration.
 _NAMES = [spec.name for spec in (*_ALL, LOGIN_TOOL, LOGOUT_TOOL)]
@@ -46,6 +67,7 @@ __all__ = [
     "ADDITIVE",
     "ALL_TOOLS",
     "DESTRUCTIVE",
+    "DOMAINS",
     "LOGIN_TOOL",
     "LOGOUT_TOOL",
     "READ_ONLY",

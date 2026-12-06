@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+### Added
+- **`MCP_DISABLED_TOOL_DOMAINS`** — withhold whole tool domains from the catalog,
+  comma-separated `tools/<domain>.py` module names (`MCP_DISABLED_TOOL_DOMAINS=container,nfs`).
+  For a deployment that manages part of the NAS another way and does not want the MCP client
+  able to reach it at all. Withheld means absent from `tools/list` and uncallable, same as a
+  profile; the two filters compose. An unknown domain name aborts startup rather than silently
+  filtering nothing. `MCP_TOOL_PROFILE` alone cannot do this: `read_only` withholds 18 of the 34
+  container tools but leaves the 16 read-only ones — including the unbounded inventory — reachable.
+  See the new README note on their cost.
+- **README: Container Manager inventory is not a cheap read** — `synology_container_health_summary`,
+  `synology_container_disk_usage` and the image-prune inventory ask DSM for its whole unbounded
+  container list. On a large installation that was observed to make DSM regenerate Container
+  Manager profiles for 77 seconds and past the 60-second client timeout, including for containers
+  created outside Container Manager. (#157)
+- **A whole-inventory listing is no longer repeated after a session error** — the shared client
+  reissues a request once when DSM answers 106/107/119 (session timeout, displaced, SID not
+  found). `list_containers` and `list_images` now opt an unbounded list (`limit=-1`) out of that
+  reissue only: a relogin is still attempted, so on a healthy connection the caller gets the
+  failure back with a live session rather than being stranded on an expired one, and the expensive
+  work is not done twice. If the relogin itself fails, the SID stays expired and the failure is
+  returned unchanged.
+  That covers every whole-inventory listing — `synology_container_list`,
+  `synology_container_image_list`, `synology_container_health_summary`,
+  `synology_container_disk_usage`, the image-prune inventory, and the image lookup behind
+  `synology_container_image_delete`.
+  Bounded pages and the small lookup lists (`list_projects`, `list_networks`, `list_registries`)
+  keep the retry. This is the other half of #157's suggestion to avoid automatic retries of
+  expensive inventory calls.
+- **Startup log distinguishes the two withholding filters** — it now reports how many tools
+  `MCP_TOOL_PROFILE` withheld and how many `MCP_DISABLED_TOOL_DOMAINS` did, instead of one
+  combined number under the profile label, which made `full` read as a contradiction when a
+  domain was disabled.
+
 ### Fixed
 - **Audit `duration_ms` no longer reports a clock reading** — the pre-execution records that go
   through `_record_audit` (`unknown_tool`, `rejected_unknown_argument`, `rejected_by_profile`, the
