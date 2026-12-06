@@ -62,10 +62,11 @@
   image has no compiler and no Debian build packages and runs as the promised non-root user, and
   runs the entrypoint far enough to register its tools. It does not scan for
   vulnerabilities. (#156)
-  Base-image refreshes are now tracked too: the Dockerfile pins `python:3.13-slim` by
-  digest and Dependabot opens a PR when that digest moves, which this workflow builds,
-  scans and smoke-tests. **The image's base is frozen to the pinned digest until such a
-  PR is merged**, instead of following the tag on each release build. (#165)
+- **The Docker base image is pinned by digest and refreshed by Dependabot** — the Dockerfile
+  pins `python:3.13-slim` by digest, and Dependabot opens a weekly PR when that digest moves,
+  which `docker-ci.yml` builds, scans and smoke-tests. **The image's base is frozen to the
+  pinned digest until such a PR is merged**, instead of following the tag on each release
+  build. (#165)
 
 
 ## [1.9.0] - 2026-11-21
