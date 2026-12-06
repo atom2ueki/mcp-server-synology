@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-07
+
 ### Added
 - **`MCP_DISABLED_TOOL_DOMAINS`** — withhold whole tool domains from the catalog,
   comma-separated `tools/<domain>.py` module names (`MCP_DISABLED_TOOL_DOMAINS=container,nfs`).
