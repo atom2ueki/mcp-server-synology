@@ -105,12 +105,22 @@ jobs:
             # because this whole block is itself single-quoted. dpkg-query is
             # required, not assumed: without it the pipeline matches nothing
             # and the guard would pass on an image it had not checked.
-            command -v dpkg-query >/dev/null \
-              || { echo "dpkg-query is missing; this guard cannot check build packages" >&2; exit 1; }
-            if dpkg-query -W -f="\${Package}\\n" 2>/dev/null \
+            # The list is captured first so the query status is checked on its
+            # own. Piping straight into grep takes the pipeline status from
+            # grep, so a query that exists but fails (permission denied,
+            # corrupt db) yields an empty list that matches nothing and the
+            # guard passes on an image it never checked. `dpkg-query -W` with
+            # no format prints "package TAB version", so cut -f1 gives the
+            # names without needing a format string in this single-quoted
+            # block -- and no apostrophes here either, since one would close
+            # the block and leak the rest of the script to the outer shell.
+            pkgs="$(dpkg-query -W)" \
+              || { echo "dpkg-query failed; this guard cannot check build packages" >&2; exit 1; }
+            if printf "%s\\n" "$pkgs" | cut -f1 \
               | grep -qE "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)\$"; then
-              echo "a build package is installed in the runtime image" >&2
-              dpkg-query -W -f="\${Package}\\n" | grep -E "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)$" >&2
+              echo "a build package is installed in the runtime image:" >&2
+              printf "%s\\n" "$pkgs" | cut -f1 \
+                | grep -E "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)$" >&2
               exit 1
             fi
             test "$(id -u)" = 1000
