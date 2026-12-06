@@ -347,7 +347,10 @@ class SynologyMCPServer:
         tool = types.Tool(
             name=spec.name,
             description=description,
-            inputSchema=spec.schema,
+            # Field name, not the `inputSchema` wire alias: pydantic accepts
+            # both (populate_by_name), and only this one is visible to a type
+            # checker. The serialized output is identical either way.
+            input_schema=spec.schema,
             # Hints, not enforcement: a client may ignore them. The server's own
             # guards are risk_for() in _dispatch_tool and the audit pre-flight.
             # A copy per registration so one assignment cannot reclassify a bucket.

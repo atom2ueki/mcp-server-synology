@@ -222,10 +222,15 @@ class MCPBridge:
                 "error": {"code": -32603, "message": f"Internal error: {str(e)}"},
             }
 
-    async def _handle_message(self, message: str, client_type: str) -> Optional[str]:
-        """Handle incoming message from any client."""
+    async def _handle_message(self, message: str | bytes, client_type: str) -> Optional[str]:
+        """Handle incoming message from any client.
+
+        A websocket frame arrives as `str` or `bytes` depending on the client
+        and the frame; decode here so every caller has one shape to reason
+        about.
+        """
         try:
-            data = json.loads(message)
+            data = json.loads(message.decode() if isinstance(message, bytes) else message)
             method = data.get("method", "unknown")
 
             # Use robot emoji for Xiaozhi, regular emoji for others

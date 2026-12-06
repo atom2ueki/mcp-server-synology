@@ -110,16 +110,25 @@ class SynologyContainer:
         method: str,
         *,
         session_retry: bool = True,
-        **params: Any,
+        params: Optional[Dict[str, Any]] = None,
+        **extra: Any,
     ) -> Dict[str, Any]:
         """Make a request to a Container Manager API.
 
         `session_retry` reaches the shared client; see
         `SynologyAPIClient.request` for why an expensive call opts out of the
         transparent reissue after a session error.
+
+        A call site that already holds its parameters in a dict passes them as
+        `params=`; loose keyword arguments are merged on top. The dict is kept
+        out of `**extra` deliberately: a `dict[str, str]` unpacked into `**`
+        could carry a `session_retry` key, and a type checker cannot prove it
+        does not, so the two would collide.
         """
+        merged: Dict[str, Any] = dict(params or {})
+        merged.update(extra)
         return self._api.post(
-            api, method, version, params or None, session_retry=session_retry
+            api, method, version, merged or None, session_retry=session_retry
         )
 
     def _container_name_request(self, method: str, name: str) -> Dict[str, Any]:
@@ -280,7 +289,7 @@ class SynologyContainer:
                 self.project_version,
                 params,
             )
-        return self._make_request(self.project_api, self.project_version, method, **params)
+        return self._make_request(self.project_api, self.project_version, method, params=params)
 
     def _ensure_project_folder(self, share_path: str) -> Dict[str, Any]:
         """Create the project folder DSM requires before project creation."""
@@ -422,7 +431,7 @@ class SynologyContainer:
             ),
         }
 
-        result = self._make_request(self.project_api, self.project_version, "create", **params)
+        result = self._make_request(self.project_api, self.project_version, "create", params=params)
         if not result.get("success"):
             return result
         if not content:
@@ -454,7 +463,7 @@ class SynologyContainer:
         if service_portal_protocol is not None:
             params["service_portal_protocol"] = json.dumps(service_portal_protocol)
 
-        result = self._make_request(self.project_api, self.project_version, "update", **params)
+        result = self._make_request(self.project_api, self.project_version, "update", params=params)
         if not result.get("success"):
             return result
         # DSM echoes full docker-inspect output (Config.Env included) for each container
@@ -710,7 +719,7 @@ class SynologyContainer:
         if ip_range is not None:
             params["iprange"] = ip_range
 
-        return self._make_request(self.network_api, self.network_version, "create", **params)
+        return self._make_request(self.network_api, self.network_version, "create", params=params)
 
     def delete_network(self, name: str) -> Dict[str, Any]:
         """Delete a Container Manager network by name."""
@@ -743,7 +752,7 @@ class SynologyContainer:
             "offset": str(offset),
             "limit": str(limit),
         }
-        return self._make_request(self.container_log_api, self.container_version, "get", **params)
+        return self._make_request(self.container_log_api, self.container_version, "get", params=params)
 
     def get_container_resource(self, name: str) -> Dict[str, Any]:
         """Get real-time resource usage for a container."""

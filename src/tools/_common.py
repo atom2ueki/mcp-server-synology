@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Dict
 
 import mcp.types as types
 
 from tool_safety import ADDITIVE, DESTRUCTIVE, READ_ONLY
 
-T = {"type": "object", "properties": {}, "required": []}
-TN = {
+T: Dict[str, Any] = {"type": "object", "properties": {}, "required": []}
+TN: Dict[str, Any] = {
     "type": "object",
     "properties": {
         "nas_name": {
