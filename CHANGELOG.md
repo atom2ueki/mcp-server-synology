@@ -60,8 +60,12 @@
   rather than moved to a builder stage. A new `docker-ci.yml` workflow builds both platforms when
   the Dockerfile, `.dockerignore` or anything the Dockerfile copies changes, asserts the amd64
   image has no compiler and no Debian build packages and runs as the promised non-root user, and
-  runs the entrypoint far enough to register its tools. It does not watch for a re-tagged base
-  image, and it does not scan for vulnerabilities. (#156)
+  runs the entrypoint far enough to register its tools. It does not scan for
+  vulnerabilities. (#156)
+  Base-image refreshes are now tracked too: the Dockerfile pins `python:3.13-slim` by
+  digest and Dependabot opens a PR when that digest moves, which this workflow builds,
+  scans and smoke-tests. **The image's base is frozen to the pinned digest until such a
+  PR is merged**, instead of following the tag on each release build. (#165)
 
 
 ## [1.9.0] - 2026-11-21

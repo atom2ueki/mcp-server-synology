@@ -16,12 +16,16 @@ updates:
     labels:
       - "dependencies"
       - "github-actions"
-  # The base image is pinned by digest in the Dockerfile, so Dependabot opens a
-  # PR (which runs docker-ci.yml) whenever python:3.13-slim is re-pushed.
+  # Base-image refresh: see the Dockerfile header. Only digest bumps of the
+  # pinned python:3.13-slim are wanted, not a newer Python minor, which
+  # ci.yml's matrix (3.11-3.13) does not test.
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     open-pull-requests-limit: 5
     labels:
       - "dependencies"

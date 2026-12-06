@@ -61,5 +61,5 @@
   description: Pull request updates a GitHub Action version.
   color: "2088ff"
 - name: docker
-  description: Pull request updates the pinned base image digest.
+  description: Pull request updates the pinned Docker base image. See the Dockerfile header.
   color: "2496ed"

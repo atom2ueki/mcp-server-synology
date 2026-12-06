@@ -7,10 +7,8 @@ name: Docker image CI
 #
 # The paths cover the Dockerfile and everything it copies, so a change to any
 # of them is built and smoke-tested. What it does NOT cover on its own is a
-# re-tagged base image: `python:3.13-slim` moving underneath us changes nothing
-# in this repo. That is handled by pinning the base image by digest in the
-# Dockerfile and letting Dependabot open a PR when the digest moves -- a PR
-# that touches the Dockerfile, so it lands here.
+# re-tagged base image; that is handled by the digest pin in the Dockerfile,
+# whose header explains the mechanism.
 #
 # Without this, the Dockerfile was never built outside a release: the publish
 # workflow only runs on tags and workflow_dispatch, so a PR could change the
