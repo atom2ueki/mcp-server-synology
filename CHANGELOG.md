@@ -51,6 +51,18 @@
   destructive is refused before the confirmation prompt instead of running once approved. No
   shipped tool has that shape today (every tool `risk_for` can escalate is annotated destructive
   and withheld at registration); the guard keeps the profile's promise when one is added.
+### Security
+- **No compiler or build headers in the Docker image** — `gcc` was installed directly in the
+  final `python:3.13-slim` stage, so a compiler and `linux-libc-dev`/`libc6-dev` shipped in every
+  published image. `linux-libc-dev` carried all three CRITICAL findings in the Trivy scan of
+  1.9.0. Nothing in the project compiles — every package pip resolves, direct and transitive,
+  comes from a prebuilt wheel on `linux/amd64` and `linux/arm64` — so the apt block is deleted
+  rather than moved to a builder stage. A new `docker-ci.yml` workflow builds both platforms when
+  the Dockerfile, `.dockerignore` or anything the Dockerfile copies changes, asserts the amd64
+  image has no compiler and no Debian build packages and runs as the promised non-root user, and
+  runs the entrypoint far enough to register its tools. It does not watch for a re-tagged base
+  image, and it does not scan for vulnerabilities. (#156)
+
 
 ## [1.9.0] - 2026-11-21
 

@@ -1,0 +1,143 @@
+name: Docker image CI
+
+# Builds the Dockerfile on a PR and asserts the properties the image promises,
+# so a change that reintroduces a compiler or development headers into the
+# runtime image, or breaks the app it ships, fails here rather than on the
+# first release tag or in a downstream vulnerability scan. Nothing is pushed.
+#
+# The paths cover the Dockerfile and everything it copies, so a change to any
+# of them is built and smoke-tested. What it does NOT cover is a re-tagged
+# base image: `python:3.13-slim` moving underneath us triggers no run here,
+# and nothing tracks that as work either.
+#
+# Without this, the Dockerfile was never built outside a release: the publish
+# workflow only runs on tags and workflow_dispatch, so a PR could change the
+# image and nothing would notice until it shipped.
+on:
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "pyproject.toml"
+      - "src/**"
+      - "main.py"
+      - ".github/workflows/docker-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "pyproject.toml"
+      - "src/**"
+      - "main.py"
+      - ".github/workflows/docker-ci.yml"
+  # Same reason as ci.yml: a re-run after a flake or a base-image change,
+  # short of pushing an empty commit.
+  workflow_dispatch:
+
+# This workflow only reads the repo and never pushes an image.
+permissions:
+  contents: read
+
+# A new push supersedes the run in flight for the same ref.
+concurrency:
+  group: docker-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build and smoke test
+    runs-on: ubuntu-latest
+    # arm64 is built under QEMU emulation and dominates the runtime. This only
+    # stops a hang.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      # Both published platforms must install. amd64 is built and loaded
+      # natively so the assertions below can run against it; arm64 is built
+      # under QEMU to prove the install succeeds there too, since Synology
+      # sells ARM-based NAS models and running the container next to the NAS
+      # is a common deployment.
+      - name: Build (linux/amd64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: synology-mcp:ci-amd64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build (linux/arm64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/arm64
+          tags: synology-mcp:ci-arm64
+          # Written as well as read: the cache entries are per-architecture, so
+          # reading only the amd64 step's cache did nothing and the emulated
+          # half -- the slow one -- rebuilt cold on every run.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The properties the Dockerfile change establishes: no compiler and no
+      # Debian build package in the runtime image, and the non-root user the
+      # image promises. Python's own C headers from the base image are present
+      # and are not what this checks. Only the amd64 tag is run here; arm64 is
+      # built above to prove the install succeeds there.
+      - name: Assert the image properties hold
+        run: |
+          docker run --rm synology-mcp:ci-amd64 sh -ec '
+            for cc in gcc g++ clang cc c++ make ld; do
+              if command -v "$cc"; then echo "$cc is present in the runtime image" >&2; exit 1; fi
+            done
+            # Exact package names: gcc-14-base and libgcc-s1 are runtime
+            # libraries the base image ships and are not build packages.
+            # [+] rather than \+ keeps the pattern inside double quotes,
+            # because this whole block is itself single-quoted.
+            if dpkg-query -W -f="\${Package}\\n" 2>/dev/null \
+              | grep -qE "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)\$"; then
+              echo "a build package is installed in the runtime image" >&2
+              dpkg-query -W -f="\${Package}\\n" | grep -E "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)$" >&2
+              exit 1
+            fi
+            test "$(id -u)" = 1000
+            echo "no build toolchain, running as uid $(id -u)"
+          '
+
+      # The image's own CMD must work, so this runs it with no command
+      # override -- `python /app/main.py` here would let a wrong CMD pass.
+      # Requiring it to reach tool registration catches a SyntaxError, a
+      # renamed or missing import, an emptied __main__ guard and a broken CMD
+      # alike. The credentials failure after that marker is expected: there is
+      # none in CI. This stops at registration, so a break in the transport
+      # wiring after it is not covered here.
+      - name: Image CMD reaches tool registration
+        run: |
+          out="$(docker run --rm synology-mcp:ci-amd64 2>&1 || true)"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -qE '[1-9][0-9]* tools registered'
+          if printf '%s\n' "$out" | grep -q 'Traceback (most recent call last)'; then
+            echo 'the image CMD failed with a Python traceback' >&2
+            exit 1
+          fi
+          echo 'entrypoint ok'
+
+      # Smoke test: the app imports and a compiled dependency loads its C
+      # extension. If a dependency ever needed building in place, pip install
+      # would already have failed at the build step -- this is a runtime check
+      # that the extension is present and loadable, not a build check.
+      - name: Smoke test
+        run: |
+          docker run --rm synology-mcp:ci-amd64 python -c '
+          from Crypto.Cipher import AES
+          import mcp_server
+          assert AES.new(b"0" * 16, AES.MODE_ECB).encrypt(b"x" * 16), "AES encrypt failed"
+          print("smoke test ok")
+          '
