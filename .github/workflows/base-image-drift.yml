@@ -62,9 +62,15 @@ jobs:
             exit 1
           fi
 
+          # The default output's `Digest:` line is the multi-arch index digest,
+          # the same value the pin holds. No --format: on current buildx a format
+          # makes it load every platform's manifest and config first, about
+          # fifteen registry requests instead of one, and unauthenticated
+          # Docker Hub requests are what this job can run out of.
           digest() {
-            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' \
-              | jq -r .digest \
+            docker buildx imagetools inspect "$1" \
+              | sed -n 's/^Digest:[[:space:]]*//p' \
+              | { read -r d; [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] && echo "$d"; } \
               || { echo "::error::could not resolve $1 on the registry (outage or rate limit, not drift)" >&2; exit 1; }
           }
 
@@ -78,17 +84,21 @@ jobs:
           if [ "$live_tag" != "$pinned" ]; then
             drift=1
             echo "::error::the pinned tag $pinned_tag was rebuilt: a base-image security update without a new Python release. Dependabot may not raise a PR for this."
+            cat <<EOF
+          To update: keep the tag and put its current digest on the Dockerfile FROM line in a PR:
+            FROM $pinned_tag@$live_tag
+          EOF
           fi
           if [ "$live_minor" != "$live_tag" ]; then
             drift=1
             echo "::error::$minor_tag no longer points at the pin: a newer 3.13.x release is out and its PR is not merged."
+            cat <<EOF
+          To update: find the newest 3.13.x-slim tag on Docker Hub ($minor_tag points at it) and pin its full tag and digest on the Dockerfile FROM line in a PR. Do not pin $minor_tag itself: the FROM guard needs x.y.z.
+            docker buildx imagetools inspect $minor_tag
+          EOF
           fi
           if [ "$drift" = 1 ]; then
-            cat <<EOF
-          The base image is frozen at the pin until the Dockerfile is updated. To do that by hand:
-            docker buildx imagetools inspect $minor_tag
-          then update the tag and digest on the Dockerfile FROM line in a PR. docker-ci.yml builds, scans and smoke-tests it.
-          EOF
+            echo "The base image is frozen at the pin until that PR merges; docker-ci.yml builds, scans and smoke-tests it."
             exit 1
           fi
           echo "pin is current."
