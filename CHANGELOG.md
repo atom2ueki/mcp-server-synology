@@ -32,10 +32,9 @@
   Bounded pages and the small lookup lists (`list_projects`, `list_networks`, `list_registries`)
   keep the retry. This is the other half of #157's suggestion to avoid automatic retries of
   expensive inventory calls.
-- **Startup log distinguishes the two withholding filters** — it now reports how many tools
-  `MCP_TOOL_PROFILE` withheld and how many `MCP_DISABLED_TOOL_DOMAINS` did, instead of one
-  combined number under the profile label, which made `full` read as a contradiction when a
-  domain was disabled.
+- **Startup log reports both withholding filters** — alongside the count `MCP_TOOL_PROFILE`
+  withheld, it now reports how many tools `MCP_DISABLED_TOOL_DOMAINS` removed, so a deployment
+  can tell from one line which filter is responsible for a missing tool.
 
 ### Fixed
 - **Audit `duration_ms` no longer reports a clock reading** — the pre-execution records that go
@@ -77,7 +76,8 @@
   container, `Config.Env` included as `NAME=value` strings. `create_project` with compose content
   returns that same response, so both tools handed those values to the MCP client. Both results
   now go through the sanitising that `get_container` and `get_project` already apply (#144):
-  variable names only. Errors are returned unchanged. (#153)
+  environment variable names only, and the echoed compose source is dropped as well. Errors
+  are returned unchanged. (#153)
 
 
 ## [1.9.0] - 2026-11-21
