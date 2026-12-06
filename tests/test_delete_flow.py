@@ -81,6 +81,9 @@ class TestSoftDelete:
         placement = [e for e in audit_events(tmp_path) if e["event"] == "delete_placement"]
         assert placement[-1]["outcome"] == "soft"
         assert placement[-1]["trash_path"] == payload["trash_path"]
+        # Not a timed call: the placement marker is written from inside the delete
+        # handler, so its duration is unmeasured (null) rather than zero (#158).
+        assert placement[-1]["duration_ms"] is None
 
 
 class TestFallback:
@@ -94,6 +97,7 @@ class TestFallback:
         assert fs.deleted == ["/media/library/a.mkv"]
         placement = [e for e in audit_events(tmp_path) if e["event"] == "delete_placement"]
         assert placement[-1]["outcome"] == "hard"
+        assert placement[-1]["duration_ms"] is None
 
     def test_failed_move_keeps_source_and_refuses_hard_delete(self, tmp_path):
         fs = FakeFileStation(dirs={"/media"}, files={"/media/a.bin"})
