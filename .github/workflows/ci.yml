@@ -75,6 +75,28 @@ jobs:
       # `mcp>=2.2.0` is unbounded, and a new mcp-types release changing a model
       # can still turn this job red with no change to the code.
       - run: pip install mypy==2.4.1
+      # The layout the resolution depends on, asserted rather than assumed.
+      # Re-adding src/__init__.py silently returns this job to checking nothing
+      # cross-module: it renames the modules src.*, every internal import then
+      # resolves to the installed copy, and ignore_missing_imports hides it.
+      # Every source subpackage also needs an __init__.py, or mypy exits 2.
+      - name: Assert the layout mypy depends on
+        run: |
+          if [ -e src/__init__.py ]; then
+            echo 'src/__init__.py exists. mypy would name these modules src.*,'
+            echo 'every internal import would resolve to the installed copy, and'
+            echo 'this job would stop checking anything cross-module.'
+            exit 1
+          fi
+          for d in src/*/; do
+            # Only real packages: __pycache__, logs/ and *.egg-info have no .py.
+            ls "$d"*.py >/dev/null 2>&1 || continue
+            if [ ! -f "${d}__init__.py" ]; then
+              echo "${d} has .py files but no __init__.py; mypy exits 2 without one" >&2
+              exit 1
+            fi
+          done
+          echo 'layout ok'
       - run: mypy src/
 
   test:
