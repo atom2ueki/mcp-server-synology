@@ -1,11 +1,14 @@
 # Dockerfile for Synology MCP Server
 #
-# The base image is pinned by digest on purpose: `python:3.13-slim` is a
-# floating tag, so without the digest nothing tracks re-pushes of it. Dependabot
-# (.github/dependabot.yml, docker ecosystem) opens a PR that bumps the digest
-# when the tag moves, and docker-ci.yml builds, scans and smoke-tests the result.
-# To update by hand: `docker buildx imagetools inspect python:3.13-slim`.
-FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+# The base image is pinned to a full version tag and digest on purpose. The tag
+# pins the Python patch (3.13.18): Dependabot (.github/dependabot.yml, docker
+# ecosystem) ignores newer minors, so each new 3.13.x release -- new tag, new
+# digest -- arrives as a PR, and docker-ci.yml builds, scans and smoke-tests it.
+# The digest pins the build exactly. A rebuild of the SAME tag (a Debian
+# security update without a new Python patch) may or may not raise a Dependabot
+# PR; dependabot-core can treat an unchanged tag as up to date. To check by
+# hand: `docker buildx imagetools inspect python:3.13-slim`.
+FROM python:3.13.18-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 # Set working directory
 WORKDIR /app

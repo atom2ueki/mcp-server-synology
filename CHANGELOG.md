@@ -60,13 +60,14 @@
   rather than moved to a builder stage. A new `docker-ci.yml` workflow builds both platforms when
   the Dockerfile, `.dockerignore` or anything the Dockerfile copies changes, asserts the amd64
   image has no compiler and no Debian build packages and runs as the promised non-root user, and
-  runs the entrypoint far enough to register its tools. It does not scan for
-  vulnerabilities. (#156)
-- **The Docker base image is pinned by digest and refreshed by Dependabot** — the Dockerfile
-  pins `python:3.13-slim` by digest, and Dependabot opens a weekly PR when that digest moves,
-  which `docker-ci.yml` builds, scans and smoke-tests. **The image's base is frozen to the
-  pinned digest until such a PR is merged**, instead of following the tag on each release
-  build. (#165)
+  runs the entrypoint far enough to register its tools, then Trivy-scans the built image
+  and fails on any CRITICAL finding (HIGH findings are reported in the job summary only). (#156)
+- **The Docker base image is pinned and refreshed by Dependabot** — the Dockerfile
+  pins `python:3.13.18-slim` by tag and digest, and Dependabot opens a PR for each new
+  3.13.x release, which `docker-ci.yml` builds, scans and smoke-tests. Newer Python
+  minors are ignored. **The image's base is frozen to the pin until such a PR is merged**,
+  instead of following `python:3.13-slim` on each release build; a rebuild of the same
+  tag is not guaranteed to raise a PR. (#165)
 
 
 ## [1.9.0] - 2026-11-21
