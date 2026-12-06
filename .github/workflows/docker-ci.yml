@@ -109,18 +109,24 @@ jobs:
             # own. Piping straight into grep takes the pipeline status from
             # grep, so a query that exists but fails (permission denied,
             # corrupt db) yields an empty list that matches nothing and the
-            # guard passes on an image it never checked. `dpkg-query -W` with
-            # no format prints "package TAB version", so cut -f1 gives the
-            # names without needing a format string in this single-quoted
-            # block -- and no apostrophes here either, since one would close
-            # the block and leak the rest of the script to the outer shell.
-            pkgs="$(dpkg-query -W)" \
+            # guard passes on an image it never checked.
+            #
+            # The explicit -f is not optional: bare `dpkg-query -W` prints
+            # ${binary:Package}, which qualifies every Multi-Arch: same package
+            # as e.g. libc6-dev:amd64, and the anchored alternation below would
+            # never match it. linux-libc-dev is Arch: all and prints
+            # unqualified, so an image with both would still fail and hide the
+            # hole -- verified against a libc6-dev-only control image.
+            #
+            # No apostrophes anywhere in this block: one closes the sh -ec
+            # single quotes and leaks the rest of the script to the outer
+            # shell. That has broken this workflow twice.
+            pkgs="$(dpkg-query -W -f="\${Package}\n")" \
               || { echo "dpkg-query failed; this guard cannot check build packages" >&2; exit 1; }
-            if printf "%s\\n" "$pkgs" | cut -f1 \
-              | grep -qE "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)\$"; then
+            pat="^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)\$"
+            if printf "%s\\n" "$pkgs" | grep -qE "$pat"; then
               echo "a build package is installed in the runtime image:" >&2
-              printf "%s\\n" "$pkgs" | cut -f1 \
-                | grep -E "^(build-essential|libc6-dev|linux-libc-dev|gcc|g[+][+]|gcc-[0-9]+|g[+][+]-[0-9]+|clang|clang-[0-9]+|libstdc[+][+]-[0-9]+-dev|python3-dev)$" >&2
+              printf "%s\\n" "$pkgs" | grep -E "$pat" >&2
               exit 1
             fi
             test "$(id -u)" = 1000

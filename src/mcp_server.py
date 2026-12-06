@@ -210,12 +210,14 @@ class SynologyMCPServer:
         # Two filters withhold here and an operator needs to tell them apart:
         # `MCP_TOOL_PROFILE=full` with a domain disabled would otherwise read
         # as "full, N withheld", which contradicts what `full` means.
-        # The wording below is a contract with two other places, both of which
-        # grep "<N> tools registered": .github/workflows/docker-ci.yml (to
-        # confirm the image CMD reached registration) and
-        # tests/test_tool_profile.py (the startup-log test). Change all three
-        # together. Raising the default log level above INFO also breaks them,
-        # since the line would never reach stdout.
+        # The wording below is pinned in several places, so changing it is not
+        # local: .github/workflows/docker-ci.yml greps "<N> tools registered"
+        # from the container's stdout to confirm the image CMD got this far;
+        # tests/test_tool_profile.py selects the record on the same substring
+        # and then asserts the "(N by profile, N by MCP_DISABLED_TOOL_DOMAINS)"
+        # half, which caplog raises to INFO itself and so survives a higher
+        # LOG_LEVEL; and README documents the split. Only the CI grep depends
+        # on the line reaching stdout.
         logger.info(
             "Tool profile %s: %d tools registered, %d withheld (%d by profile, %d by MCP_DISABLED_TOOL_DOMAINS)",
             self.tool_profile,
