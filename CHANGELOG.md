@@ -72,6 +72,12 @@
   guaranteed to notice a rebuild of the same tag, so a new weekly workflow,
   `base-image-drift.yml`, fails when the pin no longer matches its tags and prints
   the manual update. It only reports; it opens no PR. (#165)
+- **Container project create and update no longer return environment values** — `update_project`
+  returned DSM's raw project `update` response, which carries docker-inspect output for every
+  container, `Config.Env` included as `NAME=value` strings. `create_project` with compose content
+  returns that same response, so both tools handed those values to the MCP client. Both results
+  now go through the sanitising that `get_container` and `get_project` already apply (#144):
+  variable names only. Errors are returned unchanged. (#153)
 
 
 ## [1.9.0] - 2026-11-21
