@@ -66,8 +66,10 @@
   pins `python:3.13.18-slim` by tag and digest, and Dependabot opens a PR for each new
   3.13.x release, which `docker-ci.yml` builds, scans and smoke-tests. Newer Python
   minors are ignored. **The image's base is frozen to the pin until such a PR is merged**,
-  instead of following `python:3.13-slim` on each release build; a rebuild of the same
-  tag is not guaranteed to raise a PR. (#165)
+  instead of following `python:3.13-slim` on each release build. Dependabot is not
+  guaranteed to notice a rebuild of the same tag, so a new weekly workflow,
+  `base-image-drift.yml`, fails when the pin no longer matches its tags and prints
+  the manual update. It only reports; it opens no PR. (#165)
 
 
 ## [1.9.0] - 2026-11-21
