@@ -9,14 +9,14 @@ from tools._common import ADDITIVE, READ_ONLY, ToolSpec
 TOOLS = (
     ToolSpec(
         name="synology_status",
-        description="Check authentication status for Synology NAS instances. Auto-login normally handles the session; check this after an auth error before calling synology_login.",
+        description="Check authentication status for Synology NAS instances. Auto-login normally handles the session; check this after an auth error. synology_login is registered only when auto-login is off or no credentials are stored — with auto-login on, fix the credentials or 2FA and restart the server instead of calling it.",
         schema={"type": "object", "properties": {}, "required": []},
         handler="_handle_status",
         annotations=READ_ONLY,
     ),
     ToolSpec(
         name="synology_list_nas",
-        description="List all configured NAS units from settings.json (~/.config/synology-mcp/settings.json). Returns NAS names, URLs, and connection status. Start here when the target NAS is unclear; omit nas_name when only one is configured.",
+        description="List all configured NAS units from settings.json (default ~/.config/synology-mcp/settings.json, under XDG_CONFIG_HOME when set). Returns NAS names, URLs, and connection status for settings.json entries; legacy .env entries have no connection status — use synology_status for those. Start here when the target NAS is unclear; with one NAS configured, omit nas_name only once a session exists, because a disconnected NAS starts lazy login only when nas_name is passed.",
         schema={"type": "object", "properties": {}, "required": []},
         handler="_handle_list_nas",
         annotations=READ_ONLY,

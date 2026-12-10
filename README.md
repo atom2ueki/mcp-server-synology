@@ -726,14 +726,15 @@ The MCP is designed to be driven by an agent. These rules keep tool use predicta
 
 ### Target and auth
 
-- Start with `synology_list_nas` and `synology_status` when the NAS or the session is unclear. With one NAS configured, omit `nas_name` on later calls.
-- Auto-login is on by default (`AUTO_LOGIN=true`). Don't call `synology_login` before every request; if a tool returns an auth error, check `synology_status` first and log in only when no session is active.
+- Start with `synology_list_nas` and `synology_status` when the NAS or the session is unclear. With one NAS configured, omit `nas_name` on later calls only once a session exists; with `AUTO_LOGIN=false`, the first call must pass a listed `nas_name` (which starts the lazy login) or call `synology_login`.
+- Auto-login is on by default (`AUTO_LOGIN=true`). Don't call `synology_login` before every request — with auto-login on and stored credentials it is not even registered. If a tool returns an auth error, check `synology_status` first; after fixing credentials or 2FA, restart the server so auto-login can run. With `AUTO_LOGIN=false`, call `synology_login` when no session is active.
 - Multiple NAS units: pass `nas_name` (preferred) or `base_url`, never both. Ask which NAS when the request is ambiguous.
 
 ### Pick the aggregate tool
 
 - "How is the NAS doing?" → `synology_health_summary` once, not `synology_system_info` + `synology_utilization` + `synology_disk_health` + `synology_volume_status`.
-- Use the individual tools only when the user asks for one specific reading.
+- `synology_health_summary` omits any section whose sub-call failed and still reports `success: true`. Check for the expected keys (`system`, `utilization`, `disks`, `volumes`, `storage_pools`, `network`, `ups`) and call the matching individual tool for a missing one.
+- Use the individual tools for one specific reading.
 
 ### Paths and shares
 
@@ -743,14 +744,14 @@ The MCP is designed to be driven by an agent. These rules keep tool use predicta
 ### Destructive operations
 
 - Destructive tools require the MCP 2026-07-28 confirmation round trip (`MCP_CONFIRM=mrtr`, default). A client that cannot confirm receives `confirmation_required`; stop rather than retrying without confirmation.
-- `delete` probes for a same-share `#trash` folder and reports `soft_delete` / `trash_path`. Trash is independent of the DSM Recycle Bin and is not guaranteed.
+- `delete` moves the target into a dated `#trash` folder in the same share when the configured trash policy allows it, and reports `soft_delete` / `trash_path`. `MCP_TRASH=never` skips the trash, and under the default `auto` a share that cannot host the folder falls back to a permanent delete (`soft_delete: false`, no `trash_path`). Trash is independent of the DSM Recycle Bin and is not guaranteed — check `soft_delete` before promising recovery.
 - Read before deleting: `get_file_info` for a path, `ds_list_tasks` for download IDs, `synology_get_user` for accounts, `synology_reverse_proxy_get` for proxy entries, and the matching `*_get` tool before `synology_container_delete`, `synology_container_project_delete`, `synology_container_image_delete`, or `synology_container_network_delete`. These tools have no undo.
 - Mounted NAS paths: `diskutil unmount` first, then remove only the empty mount directory with `rmdir`.
 
 ### Container Manager
 
-- GHCR: confirm `synology_container_registry_list` has the GitHub Container Registry entry; on `2202` switch the registry in DSM. Try `owner/image` first and `ghcr.io/owner/image` second, then confirm with `synology_container_image_list`.
-- Runtime DNS restart loops with `Temporary failure in name resolution`: for a single-port app, use `network_mode: host` and drop `ports:`; do not reach for `dns:` first.
+- GHCR: confirm in `synology_container_registry_list` that GitHub Container Registry is the active (`using`) registry — an unqualified `owner/image` resolves against whichever registry is active, so it can silently pull a same-named Docker Hub image; on `2202` switch the registry in DSM. With GHCR active, try `owner/image` first and `ghcr.io/owner/image` second, then confirm with `synology_container_image_list`.
+- Runtime DNS restart loops with `Temporary failure in name resolution`: for a single-port app that no other service reaches by name and whose port is free on the host, use `network_mode: host` and drop `ports:`. Host networking leaves the Compose network, so service-name resolution and port isolation are lost. Do not reach for `dns:` first.
 
 ### Recovery runbook
 

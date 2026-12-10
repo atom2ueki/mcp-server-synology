@@ -1424,13 +1424,13 @@ class SynologyMCPServer:
                 )
                 nas_list.append(
                     {
-                        "message": "No multi-NAS configured. Add credentials to ~/.config/synology-mcp/settings.json for multi-NAS support."
+                        "message": "No multi-NAS configured. Add credentials to settings.json under ~/.config/synology-mcp/ (or $XDG_CONFIG_HOME/synology-mcp/) for multi-NAS support."
                     }
                 )
             else:
                 nas_list.append(
                     {
-                        "message": "No NAS configured. Set up credentials in .env or ~/.config/synology-mcp/settings.json"
+                        "message": "No NAS configured. Set up credentials in .env or settings.json under ~/.config/synology-mcp/ (or $XDG_CONFIG_HOME/synology-mcp/)"
                     }
                 )
         else:
