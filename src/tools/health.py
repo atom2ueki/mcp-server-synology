@@ -271,7 +271,7 @@ TOOLS = (
     ),
     ToolSpec(
         name="synology_health_summary",
-        description="Get a combined health overview: system info, CPU/memory utilization, disk health, volume status, storage pools, network, and UPS — all in one call",
+        description="Get a combined health overview: system info, CPU/memory utilization, disk health, volume status, storage pools, network, and UPS — all in one call. Prefer this for any 'how is the NAS doing?' check; do not fan out to the individual health tools unless the user wants one specific reading. A section whose sub-call failed is omitted while success stays true — call the matching individual tool for a missing key.",
         schema={
             "type": "object",
             "properties": {

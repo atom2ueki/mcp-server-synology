@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Changed
+- **The usage skill is replaced by an Agent usage section in the README** — `skills/synology-nas/`
+  is removed. Its tool-selection, targeting/auth, path, destructive-confirmation and Container
+  Manager rules now live in the README's "Agent usage" section, and the most important ones are in
+  tool descriptions themselves. The separate skill duplicated the MCP's own docs and could
+  not rotate independently of the tools it described — it had to carry workarounds for stale
+  tool text, the `synology_list_nas` description still pointed at `secrets.json`, and its
+  tool count was hard-coded.
+- **Tool descriptions state the safe workflow** — `synology_health_summary` prefers the aggregate
+  call over fan-out, `delete` states the confirmation/trash contract, and
+  `synology_container_registry_download` documents the GHCR flow. `synology_list_nas` now names the
+  real settings path (`~/.config/synology-mcp/settings.json`) instead of `secrets.json`.
+
 ## [1.10.0] - 2026-12-07
 
 ### Added
