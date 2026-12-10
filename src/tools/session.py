@@ -9,14 +9,14 @@ from tools._common import ADDITIVE, READ_ONLY, ToolSpec
 TOOLS = (
     ToolSpec(
         name="synology_status",
-        description="Check authentication status for Synology NAS instances",
+        description="Check authentication status for Synology NAS instances. Auto-login normally handles the session; check this after an auth error before calling synology_login.",
         schema={"type": "object", "properties": {}, "required": []},
         handler="_handle_status",
         annotations=READ_ONLY,
     ),
     ToolSpec(
         name="synology_list_nas",
-        description="List all configured NAS units from secrets.json. Returns NAS names, URLs, and connection status.",
+        description="List all configured NAS units from settings.json (~/.config/synology-mcp/settings.json). Returns NAS names, URLs, and connection status. Start here when the target NAS is unclear; omit nas_name when only one is configured.",
         schema={"type": "object", "properties": {}, "required": []},
         handler="_handle_list_nas",
         annotations=READ_ONLY,

@@ -720,20 +720,39 @@ misspelled `type` would silently take the default.
 - **`synology_reverse_proxy_delete`** - **DESTRUCTIVE.** Delete an entry *(requires `confirm=true`)*
 - Every write makes DSM rebuild and reload its nginx configuration, which can take a minute on small NAS models. A write that times out is reported with `outcome_unknown: true` — list before retrying.
 
-## 🧠 Claude Code / Claude.ai Skill
+## 🧠 Agent usage
 
-For Claude Code, Claude Desktop, and claude.ai users, this repo ships an Anthropic Agent Skill that teaches Claude how to use the MCP tools effectively — picking the right tool, targeting the right NAS in multi-NAS setups, preferring aggregate health checks over fan-out calls, and using correct path conventions.
+The MCP is designed to be driven by an agent. These rules keep tool use predictable.
 
-The skill lives at [`skills/synology-nas/`](skills/synology-nas/) and uses progressive disclosure across eight domains (auth, files, downloads, health, containers, shares/NFS, user management, updates & security) plus a reverse-proxy reference.
+### Target and auth
 
-**Install:**
+- Start with `synology_list_nas` and `synology_status` when the NAS or the session is unclear. With one NAS configured, omit `nas_name` on later calls.
+- Auto-login is on by default (`AUTO_LOGIN=true`). Don't call `synology_login` before every request; if a tool returns an auth error, check `synology_status` first and log in only when no session is active.
+- Multiple NAS units: pass `nas_name` (preferred) or `base_url`, never both. Ask which NAS when the request is ambiguous.
 
-- **Claude Code**: copy or symlink the folder into `~/.claude/skills/synology-nas/`
-- **Claude.ai / Claude Desktop**: upload the `synology-nas/` folder via the Skills settings page
+### Pick the aggregate tool
 
-The skill is purely additive — it works alongside the MCP and only triggers on Synology/NAS-related prompts.
+- "How is the NAS doing?" → `synology_health_summary` once, not `system_info` + `utilization` + `disk_health` + `volume_status`.
+- Use the individual tools only when the user asks for one specific reading.
 
-### Recovery skill
+### Paths and shares
+
+- Paths are absolute and start with `/`; user data lives under `/volume1/` (or the next volume).
+- A share is a top-level mount (`synology_create_share`); a folder inside it is `create_directory`. List the parent before using a path you did not get from a listing.
+
+### Destructive operations
+
+- Destructive tools require the MCP 2026-07-28 confirmation round trip (`MCP_CONFIRM=mrtr`, default). A client that cannot confirm receives `confirmation_required`; stop rather than retrying without confirmation.
+- `delete` probes for a same-share `#trash` folder and reports `soft_delete` / `trash_path`. Trash is independent of the DSM Recycle Bin and is not guaranteed.
+- Read before deleting: `get_file_info` for a path, `ds_list_tasks` for download IDs, `synology_get_user` for accounts, `synology_reverse_proxy_get` for proxy entries. These tools have no undo.
+- Mounted NAS paths: `diskutil unmount` first, then remove only the empty mount directory with `rmdir`.
+
+### Container Manager
+
+- GHCR: confirm `synology_container_registry_list` has the GitHub Container Registry entry; on `2202` switch the registry in DSM. Try `owner/image` first and `ghcr.io/owner/image` second, then confirm with `synology_container_image_list`.
+- Runtime DNS restart loops with `Temporary failure in name resolution`: for a single-port app, use `network_mode: host` and drop `ports:`; do not reach for `dns:` first.
+
+### Recovery runbook
 
 [`skills/synology-recovery/`](skills/synology-recovery/) is the companion runbook for **restoring files from Btrfs share snapshots** after an accidental delete, a failed bulk operation, or a runaway script. It covers inventory, diffing a snapshot against the live share, missing-only reflink restore that shares existing data blocks, verification, and the stale-mount trap that makes a damaged share look emptier than it is. Snapshot access needs an admin path (DSM UI or SSH with `sudo`); the MCP account can verify the result but cannot read `/volume1/@sharesnap`.
 

@@ -309,7 +309,7 @@ TOOLS = (
     ),
     ToolSpec(
         name="delete",
-        description="Delete a file or directory on the Synology NAS (auto-detects type)",
+        description="Delete a file or directory on the Synology NAS (auto-detects type). DESTRUCTIVE: requires the MCP confirmation round trip; inspect the path with get_file_info first. The result reports soft_delete/trash_path when a same-share trash folder is available; there is no other undo.",
         schema={
             "type": "object",
             "properties": {

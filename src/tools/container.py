@@ -693,7 +693,7 @@ TOOLS = (
     ),
     ToolSpec(
         name="synology_container_registry_download",
-        description="Download a Docker image from a registry",
+        description="Download a Docker image from a registry. For ghcr.io images, first confirm GitHub Container Registry is configured (synology_container_registry_list); on 2202 switch the registry in DSM. Try owner/image first and ghcr.io/owner/image second, then confirm with synology_container_image_list.",
         schema={
             "type": "object",
             "properties": {
