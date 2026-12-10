@@ -1104,7 +1104,7 @@ class SynologyMCPServer:
 
         Accepts either:
           - base_url: a full URL like http://10.0.0.51:5000
-          - nas_name: a key from secrets.json like 'nas1', 'nas2'
+          - nas_name: a key from settings.json like 'nas1', 'nas2'
         Falls back to the first connected NAS if neither is provided.
         """
         # Try nas_name first
@@ -1405,14 +1405,14 @@ class SynologyMCPServer:
         return [types.TextContent(type="text", text="\n".join(status_info))]
 
     async def _handle_list_nas(self, arguments: dict) -> list[types.TextContent]:
-        """Handle listing configured NAS units from secrets.json."""
+        """Handle listing configured NAS units from settings.json."""
         nas_list = []
 
         # Get NAS names from config
         nas_names = config.get_nas_names()
 
         if not nas_names:
-            # Fall back to .env if no secrets.json
+            # Fall back to .env if no settings.json
             if config.synology_url:
                 nas_list.append(
                     {
@@ -1424,17 +1424,17 @@ class SynologyMCPServer:
                 )
                 nas_list.append(
                     {
-                        "message": "No multi-NAS configured. Add credentials to ~/.config/synology-mcp/secrets.json for multi-NAS support."
+                        "message": "No multi-NAS configured. Add credentials to ~/.config/synology-mcp/settings.json for multi-NAS support."
                     }
                 )
             else:
                 nas_list.append(
                     {
-                        "message": "No NAS configured. Set up credentials in .env or ~/.config/synology-mcp/secrets.json"
+                        "message": "No NAS configured. Set up credentials in .env or ~/.config/synology-mcp/settings.json"
                     }
                 )
         else:
-            # List each NAS from secrets.json
+            # List each NAS from settings.json
             for nas_name in nas_names:
                 nas_cfg = config.get_synology_config(nas_name)
                 url = nas_cfg.get("base_url", "unknown")

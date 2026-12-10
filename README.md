@@ -732,7 +732,7 @@ The MCP is designed to be driven by an agent. These rules keep tool use predicta
 
 ### Pick the aggregate tool
 
-- "How is the NAS doing?" → `synology_health_summary` once, not `system_info` + `utilization` + `disk_health` + `volume_status`.
+- "How is the NAS doing?" → `synology_health_summary` once, not `synology_system_info` + `synology_utilization` + `synology_disk_health` + `synology_volume_status`.
 - Use the individual tools only when the user asks for one specific reading.
 
 ### Paths and shares
@@ -744,7 +744,7 @@ The MCP is designed to be driven by an agent. These rules keep tool use predicta
 
 - Destructive tools require the MCP 2026-07-28 confirmation round trip (`MCP_CONFIRM=mrtr`, default). A client that cannot confirm receives `confirmation_required`; stop rather than retrying without confirmation.
 - `delete` probes for a same-share `#trash` folder and reports `soft_delete` / `trash_path`. Trash is independent of the DSM Recycle Bin and is not guaranteed.
-- Read before deleting: `get_file_info` for a path, `ds_list_tasks` for download IDs, `synology_get_user` for accounts, `synology_reverse_proxy_get` for proxy entries. These tools have no undo.
+- Read before deleting: `get_file_info` for a path, `ds_list_tasks` for download IDs, `synology_get_user` for accounts, `synology_reverse_proxy_get` for proxy entries, and the matching `*_get` tool before `synology_container_delete`, `synology_container_project_delete`, `synology_container_image_delete`, or `synology_container_network_delete`. These tools have no undo.
 - Mounted NAS paths: `diskutil unmount` first, then remove only the empty mount directory with `rmdir`.
 
 ### Container Manager
