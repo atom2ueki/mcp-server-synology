@@ -309,7 +309,7 @@ TOOLS = (
     ),
     ToolSpec(
         name="delete",
-        description="Delete a file or directory on the Synology NAS (auto-detects type). DESTRUCTIVE: the MCP confirmation round trip is required by default (MCP_CONFIRM=mrtr; off disables it), so inspect the path with get_file_info first. delete moves the target into a dated #trash folder in the same share when the configured trash policy allows it and reports soft_delete/trash_path; MCP_TRASH=never skips the trash, and under auto a share that cannot host the folder falls back to a permanent delete (soft_delete: false). There is no other undo.",
+        description="Delete a file or directory on the Synology NAS (auto-detects type). DESTRUCTIVE: the MCP confirmation round trip is required by default (MCP_CONFIRM=mrtr; off disables it), so inspect the path with get_file_info first. delete moves the target into a dated folder under the configured trash directory (#trash unless MCP_TRASH_DIR says otherwise) when the trash policy allows it and reports soft_delete/trash_path — use the returned trash_path to recover. MCP_TRASH=never skips the trash; always refuses with trash_unavailable if the trash cannot be used; under auto any trash-unavailable condition, including a failed read of the target, falls back to a permanent delete (soft_delete: false). There is no other undo.",
         schema={
             "type": "object",
             "properties": {

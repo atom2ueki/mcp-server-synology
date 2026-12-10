@@ -9,7 +9,7 @@ from tools._common import ADDITIVE, READ_ONLY, ToolSpec
 TOOLS = (
     ToolSpec(
         name="synology_status",
-        description="Check authentication status for Synology NAS instances. Auto-login normally handles the session; check this after an auth error. synology_login is registered only when auto-login is off or no credentials are stored — with auto-login on, fix the credentials or 2FA and restart the server instead of calling it.",
+        description="Check authentication status for Synology NAS instances. Auto-login normally handles the session; check this after an auth error. synology_login is registered only when auto-login is off or no credentials are stored — call it in those cases; with auto-login on and stored credentials, fix the credentials or 2FA and restart the server instead.",
         schema={"type": "object", "properties": {}, "required": []},
         handler="_handle_status",
         annotations=READ_ONLY,
