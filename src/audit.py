@@ -221,7 +221,7 @@ class AuditLog:
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(self.path, flags, 0o600)
         try:
-            os.fchmod(fd, 0o600)  # creation mode does not fix a looser pre-existing file
+            _tighten_mode(fd)  # creation mode does not fix a looser pre-existing file
             data = line.encode("utf-8")
             # A crash mid-write can leave a torn tail; a newline first keeps the
             # next record parseable instead of gluing two JSON lines together.
@@ -280,7 +280,7 @@ class AuditLog:
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(self.path, flags, 0o600)
             try:
-                os.fchmod(fd, 0o600)
+                _tighten_mode(fd)
             finally:
                 os.close(fd)
         except OSError as exc:
