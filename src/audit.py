@@ -85,6 +85,16 @@ _TARGET_KEYS = (
 _PROBE_TTL_SECONDS = 30.0
 
 
+def _tighten_mode(fd: int) -> None:
+    """Force 0600 on an open audit file where the platform can.
+
+    ``os.fchmod`` does not exist on Windows before Python 3.13, and even there
+    it only toggles the read-only flag, so skipping it loses nothing.
+    """
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
+
+
 class AuditUnavailableError(RuntimeError):
     """The audit trail cannot be written; destructive calls must be refused."""
 
