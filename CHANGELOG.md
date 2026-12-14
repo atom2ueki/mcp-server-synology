@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+- **Audit log no longer breaks every tool call on Windows with Python 3.11/3.12** — `os.fchmod`
+  only exists on Windows from Python 3.13, so the 0600 hardening of the audit file raised
+  `AttributeError` and failed each call. It is now applied only where `os.fchmod` exists; POSIX
+  behaviour is unchanged.
+
 ### Changed
 - **The usage skill is replaced by an Agent usage section in the README** — `skills/synology-nas/`
   is removed. Its tool-selection, targeting/auth, path, destructive-confirmation and Container

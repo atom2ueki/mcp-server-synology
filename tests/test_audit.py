@@ -214,3 +214,39 @@ class TestFailClosed:
             if path.suffix != ".lock":
                 records.extend(read_lines(path))
         assert {row["target"] for row in records} == {f"/media/{i}" for i in range(20)}
+
+
+@pytest.fixture
+def no_fchmod(monkeypatch):
+    """Hide os.fchmod from audit only; filelock's POSIX backend needs the real one."""
+    import types
+
+    import audit
+
+    fake_os = types.SimpleNamespace(**{k: v for k, v in vars(os).items() if k != "fchmod"})
+    monkeypatch.setattr(audit, "os", fake_os)
+
+
+@pytest.mark.usefixtures("no_fchmod")
+class TestNoFchmod:
+    """Windows before Python 3.13 has no os.fchmod; the audit log must still work."""
+
+    def test_append_works_without_fchmod(self, tmp_path):
+        log = make_log(tmp_path)
+        log.record(tool="synology_health_summary", arguments={}, outcome="ok", duration_ms=1.0, risk="read")
+        assert [e["tool"] for e in read_lines(log.path)] == ["synology_health_summary"]
+
+    def test_preflight_works_without_fchmod(self, tmp_path):
+        log = make_log(tmp_path)
+        log.ensure_writable()
+        assert log.path.exists()
+
+
+class TestFchmodHardening:
+    @pytest.mark.skipif(not hasattr(os, "fchmod"), reason="POSIX only")
+    def test_fchmod_still_tightens_a_loose_file(self, tmp_path):
+        log = make_log(tmp_path)
+        log.path.write_text("")
+        log.path.chmod(0o644)
+        log.ensure_writable()
+        assert stat.S_IMODE(log.path.stat().st_mode) == 0o600
