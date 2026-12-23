@@ -277,6 +277,39 @@ TOOLS = (
         annotations=DESTRUCTIVE,
     ),
     ToolSpec(
+        name="upload_file",
+        description="Upload one file of any size from the server's upload directory "
+        "(MCP_UPLOAD_DIR) to the Synology NAS. The bytes go straight from the server "
+        "to the NAS, not through the model. Never replaces an existing file, verifies "
+        "the byte count, and leaves the source in place",
+        schema={
+            "type": "object",
+            "properties": {
+                "nas_name": {
+                    "type": "string",
+                    "description": "NAS identifier from settings.json (e.g. 'nas1', 'nas2')",
+                },
+                "base_url": {
+                    "type": "string",
+                    "description": "Synology NAS base URL (alternative to nas_name)",
+                },
+                "source": {
+                    "type": "string",
+                    "description": "File to upload, relative to the upload directory "
+                    "(e.g. 'show/episode.mp4'); symlinks are refused",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Full destination file path on the NAS (must start "
+                    "with /); missing parent folders are created",
+                },
+            },
+            "required": ["source", "path"],
+        },
+        handler="_handle_upload_file",
+        annotations=ADDITIVE,
+    ),
+    ToolSpec(
         name="create_directory",
         description="Create a new directory on the Synology NAS",
         schema={

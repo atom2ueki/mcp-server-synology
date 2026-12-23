@@ -100,6 +100,7 @@ def _catalog_settings_are_hermetic(monkeypatch):
     for cfg in targets:
         monkeypatch.setattr(cfg, "disabled_tool_domains", ())
         monkeypatch.setattr(cfg, "tool_profile", "full")
+        monkeypatch.setattr(cfg, "upload_dir", "")
 
 
 

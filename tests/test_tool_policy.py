@@ -26,7 +26,7 @@ class TestCoverage:
     def test_catalog_size_is_deliberate(self):
         # The catalog is the product surface; a spec dropped while editing a
         # module should fail here, not silently shrink tools/list.
-        assert len(SPECS) == 107
+        assert len(SPECS) == 108
 
     def test_every_spec_carries_annotations(self):
         for spec in ALL_TOOLS:

@@ -3,6 +3,7 @@
 import base64
 import binascii
 import hashlib
+import io
 import json
 import logging
 import mimetypes
@@ -11,12 +12,58 @@ import posixpath
 import tempfile
 import time
 import unicodedata
+import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, BinaryIO, Dict, List, Optional
 
 import requests
 
 logger = logging.getLogger(__name__)
+
+
+class _MultipartUpload:
+    """A multipart body that streams its file part.
+
+    `requests` builds a `files=` body in memory, which a multi-gigabyte upload
+    cannot afford. It sends an object with `read` and `__len__` piecewise, with a
+    Content-Length. DSM requires the file to be the last part.
+    """
+
+    def __init__(self, fields: Dict[str, str], filename: str, source: BinaryIO, size: int):
+        boundary = uuid.uuid4().hex
+        self.content_type = f"multipart/form-data; boundary={boundary}"
+        # The escapes browsers use; everything else goes out as raw UTF-8.
+        name = filename.replace('"', "%22").replace("\r", "%0D").replace("\n", "%0A")
+        head = "".join(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
+            for key, value in fields.items()
+        )
+        head += (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        )
+        self._head = io.BytesIO(head.encode("utf-8"))
+        self._tail = io.BytesIO(f"\r\n--{boundary}--\r\n".encode("ascii"))
+        self._source = source
+        self._remaining = size
+        self._length = len(self._head.getvalue()) + size + len(self._tail.getvalue())
+
+    def __len__(self) -> int:
+        return self._length
+
+    def read(self, amount: int = -1) -> bytes:
+        if amount is None or amount < 0:
+            amount = self._length
+        chunk = self._head.read(amount)
+        if chunk:
+            return chunk
+        if self._remaining:
+            chunk = self._source.read(min(amount, self._remaining))
+            if not chunk:
+                raise IOError("Source file shrank during the upload")
+            self._remaining -= len(chunk)
+            return chunk
+        return self._tail.read(amount)
 
 
 class SynologyFileStation:
@@ -24,6 +71,8 @@ class SynologyFileStation:
 
     DEFAULT_MAX_BYTES = 1024 * 1024
     MAX_CONTENT_BYTES = 8 * 1024 * 1024
+    # Seconds DSM may take to answer once the last byte of an upload is sent.
+    UPLOAD_RESPONSE_TIMEOUT = 600
 
     def __init__(
         self,
@@ -664,6 +713,55 @@ class SynologyFileStation:
                 os.unlink(temp_file_path)
             except Exception:
                 pass  # Ignore cleanup errors
+
+    def upload_file(self, source: BinaryIO, path: str) -> Dict[str, Any]:
+        """Stream an open file to a new file on the NAS and verify its size."""
+        formatted_path = self._format_path(path)
+        directory, filename = posixpath.split(formatted_path)
+        size = os.fstat(source.fileno()).st_size
+
+        # Saves sending gigabytes only to be refused. It also renews an expired
+        # session (error 119) while there is no half-sent body to rewind.
+        if self._path_exists(formatted_path):
+            raise FileExistsError(f"Destination path already exists: {formatted_path}")
+
+        # `overwrite` is left out on purpose: DSM then fails on an existing file,
+        # where "false" would skip the upload and still report success.
+        body = _MultipartUpload(
+            {"path": directory, "create_parents": "true"}, filename, source, size
+        )
+        headers = {"Content-Type": body.content_type}
+        if self.syno_token:
+            headers["X-SYNO-TOKEN"] = self.syno_token
+        response = requests.post(
+            self.api_url,
+            params={
+                "api": "SYNO.FileStation.Upload",
+                "version": "2",
+                "method": "upload",
+                "_sid": self.session_id,
+            },
+            data=body,
+            headers=headers,
+            verify=self.verify_ssl,
+            timeout=(15, self.UPLOAD_RESPONSE_TIMEOUT),
+            allow_redirects=False,  # the body cannot be sent twice
+        )
+        response.raise_for_status()
+        if response.is_redirect:
+            raise IOError("NAS redirected the upload; configure its final URL")
+        result = response.json()
+        if not result.get("success"):
+            error_code = result.get("error", {}).get("code", "unknown")
+            raise Exception(f"Upload failed with error: {error_code}")
+
+        uploaded = self.get_file_info(formatted_path)
+        if uploaded.get("type") != "file" or uploaded.get("size") != size:
+            raise IOError(
+                f"Uploaded byte count does not match the source: {formatted_path} has "
+                f"{uploaded.get('size')} of {size} bytes; it was left on the NAS"
+            )
+        return {"success": True, "path": formatted_path, "size": size}
 
     def create_directory(
         self, folder_path: str, name: str, force_parent: bool = False
