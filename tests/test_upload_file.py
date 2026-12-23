@@ -1,6 +1,7 @@
 """Offline tests for `upload_file`: what it may read, and what it sends."""
 
 import asyncio
+import io
 import json
 import os
 import threading
@@ -17,6 +18,10 @@ from filestation.synology_filestation import SynologyFileStation, _MultipartUplo
 from mcp_server import SynologyMCPServer, ToolFailureError
 from tool_policy import Risk, risk_for
 from upload_source import open_upload_source
+
+needs_openat = pytest.mark.skipif(
+    os.open not in os.supports_dir_fd, reason="upload_file is not supported on this platform"
+)
 
 
 class FakeDsm:
@@ -105,6 +110,7 @@ def upload(dsm, source_path, path):
         return client.upload_file(source, path)
 
 
+@needs_openat
 class TestSource:
     def test_opens_a_nested_file(self, root):
         with open_upload_source(str(root), "show/a.mp4") as source:
@@ -170,9 +176,10 @@ class TestUpload:
         assert dsm.files["/videos/a.mp4"] == 7
 
     def test_a_collision_reported_by_dsm_is_an_error(self, dsm, tmp_path):
-        dsm.upload_error = 1805
+        # What DSM 7.3.2 answers when a file appears after our own check.
+        dsm.upload_error = 414
         (tmp_path / "f").write_bytes(b"x")
-        with pytest.raises(Exception, match="1805"):
+        with pytest.raises(FileExistsError):
             upload(dsm, tmp_path / "f", "/videos/a.mp4")
 
     def test_wrong_size_on_the_nas_is_an_error(self, dsm, tmp_path):
@@ -184,7 +191,7 @@ class TestUpload:
     def test_a_redirect_is_not_followed(self, dsm, tmp_path):
         dsm.redirect = True
         (tmp_path / "f").write_bytes(b"xyz")
-        with pytest.raises(IOError, match="redirected"):
+        with pytest.raises(IOError, match="HTTP status 307"):
             upload(dsm, tmp_path / "f", "/videos/a.mp4")
         assert len(dsm.uploads) == 1
 
@@ -201,8 +208,32 @@ class TestUpload:
     def test_a_source_that_shrinks_is_an_error(self):
         body = _MultipartUpload({}, "f", SimpleNamespace(read=lambda n: b""), 10)
         body.read(16384)
-        with pytest.raises(IOError, match="shrank"):
+        with pytest.raises(ValueError, match="shrank"):
             body.read(16384)
+
+
+    def test_a_source_that_grows_is_an_error(self):
+        source = io.BytesIO(b"x" * 11)
+        body = _MultipartUpload({}, "f", source, 10)
+        body.read(16384)
+        assert body.read(16384) == b"x" * 10
+        with pytest.raises(ValueError, match="grew"):
+            body.read(16384)
+
+    def test_growth_is_reported_as_such_not_as_a_connection_error(self, dsm, tmp_path):
+        (tmp_path / "f").write_bytes(b"x")
+        with open(tmp_path / "f", "rb") as source:
+            grown = SimpleNamespace(fileno=source.fileno, read=io.BytesIO(b"xyz").read)
+            with pytest.raises(ValueError, match="grew"):
+                SynologyFileStation(dsm.url, "SID").upload_file(grown, "/videos/a.mp4")
+
+    def test_a_connection_error_does_not_leak_the_session_id(self, monkeypatch, tmp_path):
+        (tmp_path / "f").write_bytes(b"x")
+        monkeypatch.setattr(SynologyFileStation, "_path_exists", lambda self, path: False)
+        client = SynologyFileStation("http://127.0.0.1:1", "SECRET-SID")
+        with open(tmp_path / "f", "rb") as source, pytest.raises(IOError) as caught:
+            client.upload_file(source, "/videos/a.mp4")
+        assert "SECRET-SID" not in str(caught.value)
 
 
 class TestServer:
@@ -229,6 +260,7 @@ class TestServer:
         )
         return server
 
+    @needs_openat
     def test_uploads_and_keeps_the_source(self, monkeypatch, dsm, root):
         server = self._server(monkeypatch, dsm, root, ["/videos/plex"])
         asyncio.run(

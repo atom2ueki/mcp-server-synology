@@ -546,7 +546,9 @@ It never replaces a file: an existing destination is an error, and there is no o
 option. It checks the byte count on the NAS afterwards and never deletes the source. If an
 upload fails that check, the bad file stays on the NAS for you to inspect. Symlinks and
 `..` are refused in `source`, so whoever fills the directory cannot make the server upload
-its own files, such as `settings.json`. Every client of the server can upload anything in
+its own files, such as `settings.json`. Hard links cannot be told apart from ordinary
+files, so keep the directory on its own mount, as above, or make sure whoever fills it
+cannot link to files the server can read. Every client of the server can upload anything in
 the directory, so mount a dedicated one. Not available on Windows outside Docker.
 
 `copy_file` verifies the destination path and byte count. It is not a consistent

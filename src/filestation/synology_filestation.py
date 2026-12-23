@@ -60,9 +60,13 @@ class _MultipartUpload:
         if self._remaining:
             chunk = self._source.read(min(amount, self._remaining))
             if not chunk:
-                raise IOError("Source file shrank during the upload")
+                raise ValueError("Source file shrank during the upload")
             self._remaining -= len(chunk)
             return chunk
+        # Stopping before the closing boundary leaves DSM an incomplete request,
+        # so a file that is still being written is not stored as a finished one.
+        if self._source.read(1):
+            raise ValueError("Source file grew during the upload")
         return self._tail.read(amount)
 
 
@@ -733,26 +737,31 @@ class SynologyFileStation:
         headers = {"Content-Type": body.content_type}
         if self.syno_token:
             headers["X-SYNO-TOKEN"] = self.syno_token
-        response = requests.post(
-            self.api_url,
-            params={
-                "api": "SYNO.FileStation.Upload",
-                "version": "2",
-                "method": "upload",
-                "_sid": self.session_id,
-            },
-            data=body,
-            headers=headers,
-            verify=self.verify_ssl,
-            timeout=(15, self.UPLOAD_RESPONSE_TIMEOUT),
-            allow_redirects=False,  # the body cannot be sent twice
-        )
-        response.raise_for_status()
-        if response.is_redirect:
-            raise IOError("NAS redirected the upload; configure its final URL")
+        try:
+            response = requests.post(
+                self.api_url,
+                params={
+                    "api": "SYNO.FileStation.Upload",
+                    "version": "2",
+                    "method": "upload",
+                    "_sid": self.session_id,
+                },
+                data=body,
+                headers=headers,
+                verify=self.verify_ssl,
+                timeout=(15, self.UPLOAD_RESPONSE_TIMEOUT),
+                allow_redirects=False,  # the body cannot be sent twice
+            )
+        except requests.RequestException as exc:
+            # Its message contains the URL, and with it the session id.
+            raise IOError(f"Upload failed: {type(exc).__name__}") from None
+        if response.status_code != 200:
+            raise IOError(f"Upload failed with HTTP status {response.status_code}")
         result = response.json()
         if not result.get("success"):
             error_code = result.get("error", {}).get("code", "unknown")
+            if error_code == 414:
+                raise FileExistsError(f"Destination path already exists: {formatted_path}")
             raise Exception(f"Upload failed with error: {error_code}")
 
         uploaded = self.get_file_info(formatted_path)
