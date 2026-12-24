@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Added
+- **Writes in a named home folder** — `/homes/alice` in `MCP_FILESTATION_WRITE_PATHS` or a NAS
+  entry's `filestation_write_paths` allows writes below that folder, for a non-administrator account
+  that only has access to it (#178). `/homes` alone still opens nothing, and `delete` under `/homes`
+  stays refused.
 - **`upload_file`** — stream a file of any size from a directory on the server to the NAS.
   `create_file` takes its content from the model and stops at 8 MiB. The tool is listed only
   when `MCP_UPLOAD_DIR` is set, so other deployments see no change in `tools/list`. It has no
