@@ -32,6 +32,9 @@
   `synology_reverse_proxy_create` publish a service that only listened on the NAS. All five are now
   destructive, like `synology_set_user_permissions`: withheld by the profile, and confirmed first
   under `full`.
+- **File Station and Download Station recover from every expired session** — File Station logged in
+  again only on DSM error 119, not on 106 and 107, and Download Station never did, so its tools
+  failed until another tool renewed the session.
 
 ### Changed
 - **The usage skill is replaced by an Agent usage section in the README** — `skills/synology-nas/`
