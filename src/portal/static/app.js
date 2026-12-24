@@ -374,7 +374,8 @@ const activity = { changes: true, entries: null, enabled: true };
 async function loadActivity() {
   const answer = await api("GET", "activity" + (activity.changes ? "?changes=1" : ""));
   Object.assign(activity, answer);
-  if (location.hash === "#activity") render();
+  // Signing out while this was loading must not bring the page back.
+  if (data && location.hash === "#activity") render();
 }
 
 const OUTCOMES = { ok: "done", started: "started, no result recorded" };

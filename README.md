@@ -829,7 +829,7 @@ The MCP is designed to be driven by an agent. These rules keep tool use predicta
 
 ### Target and auth
 
-- Start with `synology_list_nas` and `synology_status` when the NAS or the session is unclear. With one NAS configured, omit `nas_name`. With several, a call without it always means the first one configured and fails when that one cannot be reached; it never moves to another NAS. With `AUTO_LOGIN=false`, the first call must pass a listed `nas_name` (which starts the lazy login) or call `synology_login`.
+- Start with `synology_list_nas` and `synology_status` when the NAS or the session is unclear. With one NAS configured, omit `nas_name`. With several, a call that can change something must name its NAS. A read without `nas_name` goes to the first one configured and fails when that one cannot be reached. With `AUTO_LOGIN=false`, the first call must pass a listed `nas_name` (which starts the lazy login) or call `synology_login`.
 - Auto-login is on by default (`AUTO_LOGIN=true`). Don't call `synology_login` before every request — it is registered only when auto-login is off, or on with no stored credentials (then it is the way to log in from the tool's arguments). If a tool returns an auth error, check `synology_status` first. With stored credentials, fix them or the 2FA material and restart so auto-login can run; with none stored, call `synology_login`, or ask the user to add the NAS in the web portal if that tool is not listed.
 - Multiple NAS units: pass `nas_name` (preferred) or `base_url`, never both. Ask which NAS when the request is ambiguous.
 

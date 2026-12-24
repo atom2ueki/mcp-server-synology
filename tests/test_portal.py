@@ -623,6 +623,16 @@ class TestOnDemandLogin:
             site.server._get_base_url({})
         assert len(tries) == 3
 
+    def test_name_and_address_together(self, site):
+        """The name wins, so the login it needs must not be skipped."""
+        site.ok("POST", "nas", HOME)
+        tool, _ = site.server._tool_registry["delete"]
+        both = {"nas_name": "home", "base_url": HOME["url"]}
+        assert not site.server._needs_login(tool, both)
+        site.server.sessions.clear()
+        assert site.server._needs_login(tool, both)
+        assert not site.server._needs_login(tool, {"base_url": HOME["url"]})
+
     def test_approved_call_without_a_name(self, site, monkeypatch):
         self.setup_env(site, monkeypatch, FakeDsm.login)
         monkeypatch.setattr(site.config, "confirm_mode", "off")
@@ -709,6 +719,31 @@ class TestKeys:
         tools = [json.loads(line)["tool"] for line in log.splitlines()]
         assert tools == ["portal.setup", "portal.nas_add", "portal.key_add"]
         assert not any(secret in log for secret in ("secret-pw", PASSWORD, token))
+
+
+def test_with_several_nas_a_change_must_name_one(site):
+    server, reached = site.server, []
+    for tool_name in ("create_directory", "list_directory"):
+        tool, _ = server._tool_registry[tool_name]
+
+        async def handler(arguments):
+            reached.append(arguments)
+            return [types.TextContent(type="text", text="done")]
+
+        server._tool_registry[tool_name] = (tool, handler)
+
+    def call(tool_name, **arguments):
+        asyncio.run(server._dispatch_tool(tool_name, {"path": "/a", **arguments}))
+
+    site.ok("POST", "nas", HOME)
+    call("create_directory", folder_path="/a", name="b")  # one NAS: nothing to choose
+    site.ok("POST", "nas", TestReview.OFFICE)
+    with pytest.raises(mcp_server.ToolFailureError, match="home, office"):
+        call("create_directory", folder_path="/a", name="b")
+    assert len(reached) == 1
+    call("list_directory")
+    call("create_directory", folder_path="/a", name="b", nas_name="office")
+    assert len(reached) == 3
 
 
 class TestRaces:

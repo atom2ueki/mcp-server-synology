@@ -602,14 +602,31 @@ class SynologyMCPServer:
 
     def _needs_login(self, tool: types.Tool, arguments: dict) -> bool:
         """Whether resolving the NAS of this call has to log in first."""
-        if tool.name in self._SESSION_TOOLS or arguments.get("base_url"):
+        if tool.name in self._SESSION_TOOLS:
             return False
+        if arguments.get("base_url") and not arguments.get("nas_name"):
+            return False  # with both, the name wins, as in _get_base_url
         if "nas_name" not in (tool.input_schema or {}).get("properties", {}):
             return False
         name = arguments.get("nas_name")
         if name:
             return self.nas_name_map.get(name) not in self.sessions
         return self._default_url() not in self.sessions
+
+    def _nas_is_ambiguous(self, tool: types.Tool, arguments: dict) -> bool:
+        """Whether a call names no NAS although there are several.
+
+        Which one is the first can change with a restart, after an import or a
+        removal. Reading from it is harmless, writing to it is not. With
+        AUTO_LOGIN=false the user picks what is connected.
+        """
+        return (
+            config.auto_login
+            and "nas_name" in (tool.input_schema or {}).get("properties", {})
+            and not arguments.get("nas_name")
+            and not arguments.get("base_url")
+            and len(self._configured_nas_names()) > 1
+        )
 
     def connect_nas(self, name: str) -> None:
         """Log in to a configured NAS now. Blocking; raises when DSM refuses."""
@@ -1171,6 +1188,14 @@ class SynologyMCPServer:
                 raise ToolFailureError(refusal)
 
         risk = risk_for(tool.annotations, name, arguments)
+        if risk is not Risk.READ and self._nas_is_ambiguous(tool, arguments):
+            names = ", ".join(self._configured_nas_names())
+            self._record_audit(name, arguments, "rejected_no_nas", risk, None)
+            raise tool_failure(
+                "nas_name_required",
+                f"'{name}' can change something and several NAS units are configured. "
+                f"Pass nas_name: {names}.",
+            )
         restricted = [
             profile
             for profile in (self.tool_profile, client.profile if client else "full")
