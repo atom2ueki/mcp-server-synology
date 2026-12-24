@@ -25,6 +25,13 @@
   only exists on Windows from Python 3.13, so the 0600 hardening of the audit file raised
   `AttributeError` and failed each call. It is now applied only where `os.fchmod` exists; POSIX
   behaviour is unchanged.
+- **`no_destructive` can no longer grant access** — `synology_create_user`,
+  `synology_add_user_to_group` and `synology_autoblock_allow_add` counted as additive, so with an
+  administrator account a client held to that profile could make itself an administrator.
+  `synology_target_map_lun` could open an existing LUN to the network, and
+  `synology_reverse_proxy_create` publish a service that only listened on the NAS. All five are now
+  destructive, like `synology_set_user_permissions`: withheld by the profile, and confirmed first
+  under `full`.
 - **File Station and Download Station recover from every expired session** — File Station logged in
   again only on DSM error 119, not on 106 and 107, and Download Station never did, so its tools
   failed until another tool renewed the session.

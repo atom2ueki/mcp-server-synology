@@ -4,7 +4,7 @@ Declarative tool catalog: description, JSON schema, handler and MCP safety
 annotations live on one object, so a tool cannot ship without a classification.
 """
 
-from tools._common import ADDITIVE, DESTRUCTIVE, READ_ONLY, ToolSpec
+from tools._common import DESTRUCTIVE, READ_ONLY, ToolSpec
 
 TOOLS = (
     ToolSpec(
@@ -173,7 +173,7 @@ TOOLS = (
             ],
         },
         handler="_handle_reverse_proxy_create",
-        annotations=ADDITIVE,
+        annotations=DESTRUCTIVE,
     ),
     ToolSpec(
         name="synology_reverse_proxy_update",

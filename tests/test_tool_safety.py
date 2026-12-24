@@ -99,22 +99,17 @@ ADDITIVE = {
     "ds_resume_tasks",
     "synology_lun_create",
     "synology_target_create",
-    "synology_target_map_lun",
     "synology_container_start",
     "synology_container_project_start",
     "synology_container_image_pull",
     "synology_container_registry_download",
     "synology_container_network_create",
     "synology_create_share",
-    "synology_reverse_proxy_create",
-    "synology_create_user",
-    "synology_add_user_to_group",
     "synology_dsm_update_download",
-    "synology_autoblock_allow_add",
 }
 
 # Deletes, overwrites, renames or replaces existing data or config, interrupts a
-# running service, or takes away access.
+# running service, or changes who has access.
 DESTRUCTIVE = {
     "rename_file",
     "move_file",
@@ -125,6 +120,7 @@ DESTRUCTIVE = {
     "synology_lun_delete",
     "synology_target_delete",
     "synology_target_unmap_lun",
+    "synology_target_map_lun",  # opens existing data to every initiator of the target
     "synology_container_stop",
     "synology_container_restart",
     "synology_container_delete",
@@ -141,10 +137,14 @@ DESTRUCTIVE = {
     "synology_container_network_delete",
     "synology_nfs_enable",  # enable=false drops live mounts
     "synology_nfs_set_permission",
+    "synology_reverse_proxy_create",  # may publish a service that was local to the NAS
     "synology_reverse_proxy_update",
     "synology_reverse_proxy_delete",
     "synology_set_user",
     "synology_delete_user",
+    "synology_create_user",
+    "synology_add_user_to_group",  # may grant administrator rights
+    "synology_autoblock_allow_add",  # exempts an address from brute-force blocking
     "synology_remove_user_from_group",
     "synology_set_user_permissions",
     "synology_terminal_set",
