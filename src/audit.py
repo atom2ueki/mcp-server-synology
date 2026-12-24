@@ -38,6 +38,8 @@ from typing import Any, Optional
 
 from filelock import FileLock, Timeout
 
+from api_keys import current_client
+
 logger = logging.getLogger(__name__)
 
 # Argument names whose *values* must never reach the trail. Matched as a full
@@ -189,6 +191,10 @@ class AuditLog:
             "outcome": outcome,
             "duration_ms": round(duration_ms, 1) if duration_ms is not None else None,
         }
+        client = current_client.get()
+        if client is not None:
+            entry["client"] = client.name
+            entry["client_id"] = client.id
         if error:
             entry["error"] = error[:MAX_VALUE_CHARS]
         for key, value in redact(extra or {}).items():

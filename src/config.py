@@ -13,7 +13,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
+from nas_store import NasStore
 from paths import normalize_roots
+from secure_store import StoreError
 
 # Setup logger
 logger = logging.getLogger("synology-mcp")
@@ -39,6 +41,7 @@ class SynologyConfig:
 
         self._load_env_settings()
         self._load_settings()
+        self._load_stored_nas()
 
     def _load_env_settings(self):
         """Load non-sensitive settings from environment / .env."""
@@ -69,6 +72,14 @@ class SynologyConfig:
             for o in os.getenv("MCP_HTTP_ALLOWED_ORIGINS", "").split(",")
             if o.strip()
         ]
+
+        # API keys and stored NAS accounts, written by the server itself. Kept
+        # apart from settings.json, which Docker mounts read-only.
+        self.data_dir = Path(os.getenv("MCP_DATA_DIR", "").strip() or SETTINGS_FILE.parent)
+        master_key_file = os.getenv("MCP_MASTER_KEY_FILE", "").strip()
+        self.master_key_file = Path(master_key_file) if master_key_file else None
+        # Refuse HTTP requests without an API key even if the key file is gone.
+        self.require_api_key = os.getenv("MCP_REQUIRE_API_KEY", "false").lower() == "true"
 
         # Legacy single-NAS env vars (still supported as fallback)
         self.synology_url = os.getenv("SYNOLOGY_URL")
@@ -619,6 +630,27 @@ class SynologyConfig:
             # No settings file
             logger.info(f"No {SETTINGS_FILE} found")
 
+    def _load_stored_nas(self) -> None:
+        """Add the NAS units stored with `synology-mcp nas add`."""
+        self.nas_store = NasStore(self.data_dir, self.master_key_file)
+        self._stored_nas: set[str] = set()
+        try:
+            names = list(self.nas_store.entries())
+        except StoreError as e:
+            logger.error(f"Stored NAS units are unavailable: {e}")
+            return
+        for name in names:
+            if name in self.nas_configs:
+                logger.warning(f"NAS '{name}' is also in {SETTINGS_FILE}; using the stored one")
+            try:
+                self.nas_configs[name] = self.nas_store.nas_config(name)
+                self._stored_nas.add(name)
+            except (StoreError, ValueError) as e:
+                # Not the settings.json entry of the same name either: that
+                # would be a different account from the one asked for.
+                self.nas_configs.pop(name, None)
+                logger.error(f"Skipping stored NAS '{name}': {e}")
+
     # ------------------------------------------------------------------
     # Public helpers
     # ------------------------------------------------------------------
@@ -741,6 +773,14 @@ class SynologyConfig:
         """
         if not isinstance(device_id, str) or not device_id.strip():
             return False
+        if nas_name in self._stored_nas:
+            try:
+                self.nas_store.set_device_id(nas_name, device_id)
+            except StoreError as e:
+                logger.error(f"Failed to persist device_id for '{nas_name}': {e}")
+                return False
+            self.nas_configs[nas_name]["device_id"] = device_id
+            return True
         if not SETTINGS_FILE.exists():
             return False
 

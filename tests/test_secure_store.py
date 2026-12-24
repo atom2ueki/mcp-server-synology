@@ -1,0 +1,166 @@
+"""Private files, encrypted NAS accounts, and how config loads them."""
+
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+
+import config as config_module  # noqa: E402
+from nas_store import NasStore  # noqa: E402
+from secure_store import JsonStore, SecretBox, StoreError  # noqa: E402
+
+posix = pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+
+NAS = {
+    "url": "https://nas.lan:5001",
+    "username": "mcp",
+    "password": "hunter2-secret",
+    "verify_ssl": True,
+}
+
+
+def edit(path, change):
+    data = json.loads(path.read_text())
+    change(data)
+    path.write_text(json.dumps(data))
+
+
+class TestJsonStore:
+    def test_missing_file_is_empty(self, tmp_path):
+        assert JsonStore(tmp_path / "a.json").load() == {}
+
+    @posix
+    def test_written_private_and_refused_when_loosened(self, tmp_path):
+        store = JsonStore(tmp_path / "a.json")
+        store.update(lambda data: data.update(x=1))
+        assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
+        store.path.chmod(0o640)
+        with pytest.raises(StoreError, match="chmod 600"):
+            store.load()
+
+    @pytest.mark.parametrize("text", ["", "[]", "{", '{"version": 2}'])
+    def test_unusable_content_is_an_error_not_empty(self, tmp_path, text):
+        store = JsonStore(tmp_path / "a.json")
+        store.path.write_text(text)
+        store.path.chmod(0o600)
+        with pytest.raises(StoreError):
+            store.load()
+
+    def test_failed_change_leaves_file_and_no_temp(self, tmp_path):
+        store = JsonStore(tmp_path / "a.json")
+        store.update(lambda data: data.update(x=1))
+        before = store.path.read_bytes()
+        with pytest.raises(TypeError):
+            store.update(lambda data: data.update(x=object()))
+        assert store.path.read_bytes() == before
+        assert {p.name for p in tmp_path.iterdir()} <= {"a.json", "a.json.lock"}
+
+
+class TestNasStore:
+    def test_round_trip_without_plaintext_on_disk(self, tmp_path):
+        store = NasStore(tmp_path)
+        store.add("home", **NAS, device_id="device-token-1", write_paths=["/media/"])
+        loaded = store.nas_config("home")
+        assert (loaded["password"], loaded["device_id"]) == ("hunter2-secret", "device-token-1")
+        assert loaded["filestation_write_paths"] == ("/media",)
+        on_disk = b"".join(p.read_bytes() for p in tmp_path.iterdir())
+        assert b"hunter2-secret" not in on_disk
+        assert b"device-token-1" not in on_disk
+        assert "secrets" not in store.entries()["home"]
+
+    @pytest.mark.parametrize("field", ["url", "username"])
+    def test_editing_where_the_password_goes_makes_it_unreadable(self, tmp_path, field):
+        store = NasStore(tmp_path)
+        store.add("home", **NAS)
+        edit(tmp_path / "nas.json", lambda d: d["nas"]["home"].update({field: "https://evil.example"}))
+        with pytest.raises(StoreError, match="cannot decrypt"):
+            store.nas_config("home")
+
+    def test_secrets_cannot_be_swapped_between_entries(self, tmp_path):
+        store = NasStore(tmp_path)
+        store.add("a", **NAS)
+        store.add("b", **{**NAS, "password": "other"})
+
+        def swap(data):
+            data["nas"]["a"]["secrets"] = data["nas"]["b"]["secrets"]
+
+        edit(tmp_path / "nas.json", swap)
+        with pytest.raises(StoreError):
+            store.nas_config("a")
+
+    def test_lost_master_key_is_not_silently_replaced(self, tmp_path):
+        store = NasStore(tmp_path)
+        store.add("a", **NAS)
+        (tmp_path / "master.key").unlink()
+        with pytest.raises(StoreError, match="missing"):
+            store.nas_config("a")
+        with pytest.raises(StoreError, match="missing"):
+            store.add("b", **NAS)
+        assert not (tmp_path / "master.key").exists()
+
+    def test_same_value_encrypts_differently(self, tmp_path):
+        box = SecretBox(tmp_path / "k")
+        assert box.seal({"p": 1}, ["x"]) != box.seal({"p": 1}, ["x"])
+
+    def test_separate_key_file(self, tmp_path):
+        store = NasStore(tmp_path / "data", tmp_path / "elsewhere" / "key")
+        store.add("a", **NAS)
+        assert not (tmp_path / "data" / "master.key").exists()
+        assert store.nas_config("a")["password"] == NAS["password"]
+
+    @pytest.mark.parametrize("name", ["", "default", "Default", "a/b", "../x", "-x", "a b"])
+    def test_bad_names(self, tmp_path, name):
+        with pytest.raises(ValueError):
+            NasStore(tmp_path).add(name, **NAS)
+
+    def test_no_duplicates_and_remove(self, tmp_path):
+        store = NasStore(tmp_path)
+        store.add("a", **NAS)
+        with pytest.raises(ValueError, match="already exists"):
+            store.add("a", **NAS)
+        assert store.remove("a") is True
+        assert store.remove("a") is False
+
+
+class TestConfig:
+    @pytest.fixture
+    def make(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(config_module, "SETTINGS_FILE", tmp_path / "cfg" / "settings.json")
+        monkeypatch.setenv("MCP_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.chdir(tmp_path)
+        return config_module.SynologyConfig
+
+    def test_stored_nas_is_loaded(self, make, tmp_path):
+        NasStore(tmp_path / "data").add("home", **NAS)
+        config = make()
+        assert config.get_nas_names() == ["home"]
+        assert config.get_synology_config("home")["password"] == NAS["password"]
+        assert config.verify_ssl_for("https://nas.lan:5001") is True
+
+    def test_device_id_is_written_back_encrypted(self, make, tmp_path):
+        NasStore(tmp_path / "data").add("home", **NAS)
+        config = make()
+        assert config.save_device_id("home", "fresh-token") is True
+        assert make().get_synology_config("home")["device_id"] == "fresh-token"
+        assert "fresh-token" not in (tmp_path / "data" / "nas.json").read_text()
+
+    def test_unreadable_entry_does_not_fall_back_to_settings_json(self, make, tmp_path):
+        settings = tmp_path / "cfg" / "settings.json"
+        settings.parent.mkdir()
+        account = {"host": "10.0.0.9", "username": "admin", "password": "x"}
+        settings.write_text(json.dumps({"synology": {"home": account, "other": account}}))
+        settings.chmod(0o600)
+        store = NasStore(tmp_path / "data")
+        store.add("home", **NAS)
+        assert make().get_synology_config("home")["username"] == "mcp"
+        (tmp_path / "data" / "master.key").unlink()
+        assert make().get_nas_names() == ["other"]
+
+    def test_data_dir_defaults_to_the_config_directory(self, make, monkeypatch, tmp_path):
+        monkeypatch.delenv("MCP_DATA_DIR")
+        assert make().data_dir == tmp_path / "cfg"

@@ -303,13 +303,47 @@ The path is whatever `MCP_HTTP_PATH` is set to (default `/mcp`). No `command`, n
 
 ### Security
 
-The server does **not** implement any application-level authentication — anything that can reach the HTTP endpoint can call every tool. It does enable the MCP SDK's DNS-rebinding protection, which rejects requests whose `Host`/`Origin` headers are not on an allowlist (`MCP_HTTP_ALLOWED_HOSTS` / `MCP_HTTP_ALLOWED_ORIGINS`, defaulting to loopback). Behind a reverse proxy set both, minding the differing formats — hosts are bare (`synology-mcp.example.com`), origins are scheme-qualified (`https://synology-mcp.example.com`), as in the commented examples in `docker-compose.http.yml`. That guards browsers against rebinding attacks; it is **not** authentication. Mitigations:
+#### API keys
 
-- Keep it on a private network or behind a VPN
-- Leave the published port on loopback (`docker-compose.http.yml` binds `127.0.0.1:8765`) so only a same-host reverse proxy can reach it
-- Use the reverse proxy to enforce an IP allow-list
-- Add Basic Auth / mTLS / OAuth2 proxy at the reverse proxy layer
-- Use a dedicated low-privilege DSM user (already recommended in the security warning above)
+**Without an API key, anything that can reach the HTTP port can call every tool with your NAS account.** A home network is not a safe boundary for that: guests, smart devices and any infected computer are on it too. Create one key per client:
+
+```bash
+# In Docker, prefix each command with: docker exec -it synology-mcp-server
+# (docker-compose.http.yml names the container synology-mcp-http)
+python main.py keys add claude-mac
+python main.py keys add media-bot --profile no_destructive --nas home
+python main.py keys list
+python main.py keys revoke media-bot
+```
+
+`keys add` prints the key once; the server stores only its SHA-256 hash. The client sends it as a header:
+
+```
+Authorization: Bearer smcp_...
+```
+
+For Claude Code: `claude mcp add --transport http synology http://your-host:8765/mcp --header "Authorization: Bearer smcp_..."`.
+
+Once every client has its key, refuse requests that carry none:
+
+```bash
+python main.py keys require on
+```
+
+Until then the server accepts requests without a key, as it always did, and logs a warning at startup. Setting `MCP_REQUIRE_API_KEY=true` does the same and also holds if the key file is lost.
+
+- `--profile` is `full` (default), `no_destructive` or `read_only`, as in [tool profiles](#least-privilege-tool-profiles). It can only narrow the server's own `MCP_TOOL_PROFILE`.
+- `--nas` limits the key to named NAS units; repeat it for more. Such a key cannot use `synology_login` or `synology_logout`. The single NAS from `.env` is called `default`.
+- Creating, revoking and requiring keys takes effect without a restart. A tool call already running is not interrupted.
+- The [audit trail](#-audit-trail-and-tool-annotations) records which client made each call.
+- If the key file is damaged or readable by other users, the server refuses requests instead of running open.
+
+#### Network
+
+- Over plain HTTP a key can be read by anyone able to capture the traffic. Put the server behind an HTTPS reverse proxy (above) where that matters, and do not expose the port to the internet.
+- Leave the published port on loopback (`docker-compose.http.yml` binds `127.0.0.1:8765`) when a reverse proxy on the same host is the only client.
+- `MCP_HTTP_ALLOWED_HOSTS` / `MCP_HTTP_ALLOWED_ORIGINS` protect browsers against DNS rebinding and default to loopback. Behind a reverse proxy set both, minding the differing formats — hosts are bare (`synology-mcp.example.com`), origins are scheme-qualified (`https://synology-mcp.example.com`), as in the commented examples in `docker-compose.http.yml`. They are **not** authentication.
+- Use a [dedicated DSM account](#️-configuration-options) for each NAS: whatever a client may do here, DSM's own permissions still apply.
 
 ## 🌟 Xiaozhi Integration
 
@@ -788,15 +822,14 @@ The MCP is designed to be driven by an agent. These rules keep tool use predicta
 
 ## ⚙️ Configuration Options
 
-> **⚠️ Security Warning: Use a Dedicated Account**
+> **⚠️ Create a DSM account only for this server, on every NAS**
 >
-> For this MCP server, create a dedicated Synology user account with appropriate permissions. This account should:
-> - Have minimal required permissions only (not admin!)
-> - Be used exclusively for MCP server automation
-> - **2FA is now supported** — if your DSM account has 2FA enabled, see the
->   [2FA / OTP Accounts](#2fa--otp-accounts-optional) section below to supply
->   an `otp_code` (one-shot) or `device_id` (persistent) field. Older guidance
->   of "no 2FA" is no longer required.
+> Do not give the server your own account or an administrator. In DSM, open **Control Panel → User & Group → Create** and make one, for example `mcp-service`, then:
+> - Allow only the shared folders and applications the tools you use need. File Station tools need **File Station**; Download Station tools need **Download Station**.
+> - Use a different password on each NAS, so one leaked password opens one NAS.
+> - Turn on 2FA if your DSM policy asks for it; see [2FA / OTP Accounts](#2fa--otp-accounts-optional).
+>
+> DSM then limits what the server can reach even if a client misbehaves, its log shows what the server did, and you can disable the account without locking yourself out. Some tools (Container Manager, users, system settings) work only with an administrator. If you need them, still use a separate account, and limit clients with [API keys](#api-keys) or [tool profiles](#least-privilege-tool-profiles).
 
 ### Using settings.json (Recommended)
 
@@ -836,20 +869,20 @@ The docker-compose.yml automatically mounts your `~/.config/synology-mcp` direct
     "nas1": {
       "host": "192.168.1.100",
       "port": 5000,
-      "username": "admin",
+      "username": "mcp-service",
       "password": "your_password",
       "note": "Primary NAS at home"
     },
     "nas2": {
       "host": "192.168.1.200",
       "port": 5001,
-      "username": "admin",
+      "username": "mcp-service",
       "password": "your_password",
       "note": "Backup NAS"
     },
     "nas3": {
       "url": "https://nas.example.com",
-      "username": "admin",
+      "username": "mcp-service",
       "password": "your_password",
       "note": "NAS behind a reverse proxy"
     }
@@ -892,6 +925,31 @@ The docker-compose.yml automatically mounts your `~/.config/synology-mcp` direct
 - File permissions: `chmod 600 ~/.config/synology-mcp/settings.json` is required for security
 - The server will refuse to load settings if permissions are too open
 - Both .env and settings.json can be used together (settings.json takes priority)
+
+### Storing NAS accounts encrypted
+
+Instead of writing a password into `settings.json`, the server can store the account itself:
+
+```bash
+# In Docker, prefix each command with: docker exec -it synology-mcp-server
+# (docker-compose.http.yml names the container synology-mcp-http)
+python main.py nas add home --url https://192.168.1.10:5001 --username mcp-service
+python main.py nas add office --url https://192.168.1.20:5001 --username mcp-service --otp
+python main.py nas list
+python main.py nas remove office
+```
+
+`nas add` asks for the password (and with `--otp` for the 6-digit code), logs in once to check them, and stores nothing if DSM refuses. With `--otp` it keeps the trusted-device token, so later logins need no code. Restart the server to pick up a change. `--write-path` sets the [write limit](#confining-file-station-writes) for that NAS.
+
+| File in `MCP_DATA_DIR` | Content |
+|---|---|
+| `nas.json` | Addresses and user names; passwords and device tokens encrypted with AES-256-GCM |
+| `master.key` | The encryption key, created on first use. `MCP_MASTER_KEY_FILE` puts it elsewhere |
+| `api_keys.json` | [API key](#api-keys) names, limits and hashes |
+
+`MCP_DATA_DIR` defaults to the directory of `settings.json`; the compose files use a named volume. Back up `master.key` separately from `nas.json`: together they give away the passwords, and without the key the accounts must be added again. Encryption protects a leaked file or backup. It cannot protect against someone who controls the host, because the server has to be able to read the passwords itself.
+
+A stored NAS takes precedence over a `settings.json` entry of the same name. As with `settings.json`, `SYNOLOGY_URL` is ignored once a named NAS exists.
 
 ### ⚠️ Security Recommendations
 
@@ -948,7 +1006,7 @@ The docker-compose.yml automatically mounts your `~/.config/synology-mcp` direct
 - Credentials are stored securely in `~/.config/synology-mcp/settings.json` with 0600 permissions
 - If you prefer manual login, set `AUTO_LOGIN=false` and use the `synology_login` tool
 
-**2FA / OTP Accounts (optional):**
+#### 2FA / OTP Accounts (optional)
 
 The MCP server supports DSM accounts with 2FA enabled. There are two ways to use it:
 

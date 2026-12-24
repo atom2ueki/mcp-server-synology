@@ -1,0 +1,117 @@
+# src/nas_store.py - NAS accounts the server stores itself, passwords encrypted
+"""NAS entries managed through the server instead of settings.json.
+
+The address, user name and options are plain so they can be listed. The password
+and the DSM device token are sealed together, bound to the entry's name, address
+and user name: editing the address in the file makes the entry unusable rather
+than sending the password somewhere else.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+from paths import normalize_roots
+from secure_store import JsonStore, SecretBox, StoreError
+
+# "default" names the single NAS configured through environment variables.
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+
+
+class NasStore:
+    def __init__(self, data_dir: Path, key_path: Optional[Path] = None) -> None:
+        self._store = JsonStore(data_dir / "nas.json")
+        self._box = SecretBox(key_path or data_dir / "master.key")
+
+    @staticmethod
+    def _context(name: str, entry: dict[str, Any]) -> list[str]:
+        return [name, str(entry["url"]), str(entry["username"])]
+
+    def entries(self) -> dict[str, dict[str, Any]]:
+        """Every stored entry without its secrets."""
+        found = self._store.load().get("nas", {})
+        if not isinstance(found, dict) or not all(isinstance(e, dict) for e in found.values()):
+            raise StoreError(f"{self._store.path} has an unexpected shape")
+        return {
+            name: {key: value for key, value in entry.items() if key != "secrets"}
+            for name, entry in found.items()
+        }
+
+    def nas_config(self, name: str) -> dict[str, Any]:
+        """One entry in the shape `SynologyConfig.nas_configs` uses, decrypted."""
+        entry = self._store.load().get("nas", {})[name]
+        try:
+            secret = self._box.open(entry["secrets"], self._context(name, entry))
+            roots = entry.get("filestation_write_paths")
+            return {
+                "base_url": entry["url"],
+                "username": entry["username"],
+                "password": secret["password"],
+                "verify_ssl": bool(entry["verify_ssl"]),
+                "filestation_write_paths": None if roots is None else normalize_roots(roots),
+                "note": entry.get("note", ""),
+                "otp_code": None,
+                "device_id": secret.get("device_id"),
+            }
+        except KeyError as exc:
+            raise StoreError(f"NAS '{name}' is missing {exc}") from exc
+
+    def add(
+        self,
+        name: str,
+        *,
+        url: str,
+        username: str,
+        password: str,
+        verify_ssl: bool,
+        device_id: Optional[str] = None,
+        write_paths: Optional[list[str]] = None,
+        note: str = "",
+    ) -> None:
+        if not _NAME.fullmatch(name) or name.lower() == "default":
+            raise ValueError(
+                "a NAS name is 1-63 letters, digits, dots, dashes or underscores, and not 'default'"
+            )
+        if not username or not password:
+            raise ValueError("a NAS needs a user name and a password")
+        entry: dict[str, Any] = {
+            "url": url,
+            "username": username,
+            "verify_ssl": verify_ssl,
+            "note": note,
+        }
+        if write_paths:
+            entry["filestation_write_paths"] = list(normalize_roots(write_paths))
+
+        def change(data: dict[str, Any]) -> None:
+            stored = data.setdefault("nas", {})
+            if name in stored:
+                raise ValueError(f"NAS '{name}' already exists")
+            # A new key would leave the entries sealed with a lost one unreadable
+            # while looking healthy, so only the first entry may create it.
+            entry["secrets"] = self._box.seal(
+                {"password": password, "device_id": device_id},
+                self._context(name, entry),
+                create_key=not stored,
+            )
+            stored[name] = entry
+
+        self._store.update(change)
+
+    def set_device_id(self, name: str, device_id: str) -> None:
+        def change(data: dict[str, Any]) -> None:
+            entry = data.get("nas", {}).get(name)
+            if entry is None:
+                raise StoreError(f"NAS '{name}' is not stored")
+            context = self._context(name, entry)
+            secret = self._box.open(entry["secrets"], context)
+            entry["secrets"] = self._box.seal(
+                {**secret, "device_id": device_id}, context, create_key=False
+            )
+
+        self._store.update(change)
+
+    def remove(self, name: str) -> bool:
+        return bool(self._store.update(lambda data: data.get("nas", {}).pop(name, None)))
