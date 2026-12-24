@@ -2,9 +2,11 @@
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import requests
+
+from utils.synology_api import SESSION_EXPIRED_CODES, _try_relogin, scrub_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -68,15 +70,35 @@ class SynologyDownloadStation:
         except Exception:
             return False
 
+    def _send(self, call: Callable[..., requests.Response], url: str, params: dict) -> Dict[str, Any]:
+        """Send with the current session; log in again once if DSM dropped it."""
+
+        # Another thread may renew the session meanwhile. Naming the one that was
+        # refused lets relogin see that and not log in a second time.
+        used = self.session_id
+
+        def attempt() -> Dict[str, Any]:
+            kwargs = {"data" if call is requests.post else "params": {**params, "_sid": used}}
+            # DSM 7.3.2+ enforces CSRF on mutating endpoints via X-SYNO-TOKEN.
+            # Harmless on reads and on older DSM (header is ignored there).
+            headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
+            response = call(url, headers=headers, verify=self.verify_ssl, timeout=15, **kwargs)
+            response.raise_for_status()
+            return response.json()
+
+        data = attempt()
+        # DSM refused before doing anything, so repeating a create is safe.
+        if not data.get("success") and data.get("error", {}).get("code") in SESSION_EXPIRED_CODES:
+            session_id, syno_token = _try_relogin(self.base_url, used)
+            if session_id:
+                self.session_id, self.syno_token = session_id, syno_token
+                used = session_id
+                data = attempt()
+        return data
+
     def _make_request(self, api: str, version: str, method: str, **params) -> Dict[str, Any]:
         """Make a request to Synology Download Station API."""
-        request_params = {
-            "api": api,
-            "version": version,
-            "method": method,
-            "_sid": self.session_id,
-            **params,
-        }
+        request_params = {"api": api, "version": version, "method": method, **params}
 
         # Use entry.cgi for modern APIs, specific paths for legacy info/stats
         if api.startswith("SYNO.DownloadStation2"):
@@ -88,31 +110,10 @@ class SynologyDownloadStation:
         else:
             endpoint_url = self.api_url
 
-        # DSM 7.3.2+ enforces CSRF on mutating endpoints via X-SYNO-TOKEN.
-        # Harmless on reads and on older DSM (header is ignored there).
-        headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
-
         try:
             # Use POST for create operations, GET for others
-            if method == "create":
-                response = requests.post(
-                    endpoint_url,
-                    data=request_params,
-                    headers=headers,
-                    verify=self.verify_ssl,
-                    timeout=15,
-                )
-            else:
-                response = requests.get(
-                    endpoint_url,
-                    params=request_params,
-                    headers=headers,
-                    verify=self.verify_ssl,
-                    timeout=15,
-                )
-
-            response.raise_for_status()
-            data = response.json()
+            call = requests.post if method == "create" else requests.get
+            data = self._send(call, endpoint_url, request_params)
 
             if not data.get("success"):
                 error_code = data.get("error", {}).get("code", "unknown")
@@ -122,7 +123,7 @@ class SynologyDownloadStation:
             return data.get("data", {})
 
         except requests.exceptions.RequestException as e:
-            raise Exception(f"Network error: {e}")
+            raise Exception(f"Network error: {scrub_secrets(e)}") from None
 
     def _get_error_message(self, error_code: str) -> str:
         """Get human-readable error message for error codes."""
@@ -486,19 +487,8 @@ class SynologyDownloadStation:
                 "version": "2",
                 "method": "getinfo",
                 "path": f"/{destination}",
-                "_sid": self.session_id,
             }
-
-            headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
-            response = requests.get(
-                self.api_url,
-                params=request_params,
-                headers=headers,
-                verify=self.verify_ssl,
-                timeout=15,
-            )
-            response.raise_for_status()
-            data = response.json()
+            data = self._send(requests.get, self.api_url, request_params)
 
             # Check if the request was successful and returned file info
             if data.get("success") and data.get("data", {}).get("files"):
@@ -598,19 +588,8 @@ class SynologyDownloadStation:
                 "version": "2",
                 "method": "list",
                 "folder_path": f"/{destination}",
-                "_sid": self.session_id,
             }
-
-            headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
-            response = requests.get(
-                self.api_url,
-                params=request_params,
-                headers=headers,
-                verify=self.verify_ssl,
-                timeout=15,
-            )
-            response.raise_for_status()
-            data = response.json()
+            data = self._send(requests.get, self.api_url, request_params)
 
             if data.get("success"):
                 return data.get("data", {})
@@ -620,4 +599,4 @@ class SynologyDownloadStation:
                 raise Exception(f"FileStation API error {error_code}: {error_msg}")
 
         except Exception as e:
-            raise Exception(f"Could not list downloaded files: {e}")
+            raise Exception(f"Could not list downloaded files: {scrub_secrets(e)}") from None
