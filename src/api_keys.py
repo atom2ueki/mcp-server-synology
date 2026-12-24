@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
@@ -137,6 +137,15 @@ class ApiKeyStore:
 
     # -- writing ---------------------------------------------------------
 
+    def _update(self, change: Callable[[dict[str, Any]], Any]) -> Any:
+        def checked(data: dict[str, Any]) -> Any:
+            if self._stamp is not None and not self._store.path.exists():
+                # Writing would replace a lost file by one that requires no key.
+                raise StoreError(f"{self._store.path} disappeared while the server was running")
+            return change(data)
+
+        return self._store.update(checked)
+
     def create(self, name: str, *, profile: str = "full", nas: Optional[list[str]] = None) -> str:
         """Store a new key and return it. It cannot be shown again."""
         name = name.strip()
@@ -163,7 +172,7 @@ class ApiKeyStore:
                 }
             )
 
-        self._store.update(change)
+        self._update(change)
         return token
 
     def revoke(self, name: str) -> bool:
@@ -173,7 +182,7 @@ class ApiKeyStore:
             data["keys"] = kept
             return len(kept) != len(keys)
 
-        return bool(self._store.update(change))
+        return bool(self._update(change))
 
     def rename_nas(self, old: str, new: str) -> None:
         """Keep limited keys working when a NAS gets another name."""
@@ -183,7 +192,7 @@ class ApiKeyStore:
                 if entry["nas"]:
                     entry["nas"] = [new if name == old else name for name in entry["nas"]]
 
-        self._store.update(change)
+        self._update(change)
 
     def set_required(self, required: bool) -> None:
         def change(data: dict[str, Any]) -> None:
@@ -191,7 +200,7 @@ class ApiKeyStore:
                 raise ValueError("create a key first; otherwise no client could connect")
             data["require"] = required
 
-        self._store.update(change)
+        self._update(change)
 
 
 class ApiKeyMiddleware:

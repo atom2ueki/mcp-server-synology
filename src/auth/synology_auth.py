@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 # session expires (typically after ~1h of inactivity for SYNO.Core.* APIs).
 # Without this, the client's SID stays dead until the process restarts.
 _AUTH_REGISTRY: Dict[str, "SynologyAuth"] = {}
+_REGISTRY_LOCK = threading.Lock()
 
 # Seconds to wait for auth.cgi. Matches the DEFAULT_TIMEOUT the service modules
 # use. Without it these two calls wait forever: a NAS that accepts the TCP
@@ -111,7 +112,8 @@ class SynologyAuth:
         # Register this instance for cross-module discovery (see _AUTH_REGISTRY).
         # A one-off login check must not take the place of the live session's.
         if register:
-            _AUTH_REGISTRY[self.base_url] = self
+            with _REGISTRY_LOCK:
+                _AUTH_REGISTRY[self.base_url] = self
 
     def login(
         self,
@@ -340,8 +342,10 @@ class SynologyAuth:
         with self._state_lock:
             self._forgotten = True
             self._clear()
-        if _AUTH_REGISTRY.get(self.base_url) is self:
-            del _AUTH_REGISTRY[self.base_url]
+        with _REGISTRY_LOCK:
+            # A new instance for the same NAS may have taken the place already.
+            if _AUTH_REGISTRY.get(self.base_url) is self:
+                del _AUTH_REGISTRY[self.base_url]
 
     def logout(
         self, session_id: Optional[str] = None, session_type: Optional[str] = None

@@ -684,7 +684,7 @@ class SynologyMCPServer:
         Also while it is not connected. Falling back to the next one would let
         an upload land on another NAS whenever the first is down or being
         edited. Only with AUTO_LOGIN=false, where the user picks what is
-        connected, is it the first connected one.
+        connected, is it the oldest session.
         """
         urls = [
             str(config.get_synology_config(name)["base_url"]).rstrip("/")
@@ -692,7 +692,7 @@ class SynologyMCPServer:
         ]
         if config.auto_login and urls:
             return urls[0]
-        return next((url for url in (*urls, *self.sessions) if url in self.sessions), None)
+        return next(iter(self.sessions), None)
 
     @staticmethod
     def _write_error(code: str, exc: ValueError) -> "ToolFailureError":

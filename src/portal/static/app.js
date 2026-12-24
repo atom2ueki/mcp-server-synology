@@ -55,9 +55,9 @@ function toast(message, seconds = 4) {
 function field(label, name, props = {}, hint) {
   const tag = props.tag || "input";
   const { tag: _, ...rest } = props;
-  const input = el(tag, { name, id: "f-" + name, ...(tag === "input" ? { type: "text" } : {}), ...rest });
+  const input = el(tag, { name, id: "f-" + name, "aria-describedby": hint ? "h-" + name : null, ...(tag === "input" ? { type: "text" } : {}), ...rest });
   return el("div", { className: "field" }, el("label", { htmlFor: input.id }, label), input,
-    hint && el("span", { className: "hint" }, hint));
+    hint && el("span", { className: "hint", id: "h-" + name }, hint));
 }
 
 function check(label, name, checked, hint) {
@@ -170,7 +170,7 @@ function sourceText(nas) {
 
 function nasForm(nas) {
   const stored = Boolean(nas);
-  nas = nas || { name: "", url: "", username: "", verify_ssl: false, write_paths: [], note: "" };
+  nas = nas || { name: "", url: "", username: "", verify_ssl: data.verify_ssl, write_paths: [], note: "" };
   dialog(stored ? "Edit " + nas.name : "Add a NAS",
     stored ? null : "Use a DSM account made only for this server, not your own or an administrator.",
     (close) => {
@@ -372,10 +372,11 @@ function keysPage() {
 const activity = { changes: true, entries: null, enabled: true };
 
 async function loadActivity() {
+  const mine = visit;
   const answer = await api("GET", "activity" + (activity.changes ? "?changes=1" : ""));
+  if (mine !== visit) return;
   Object.assign(activity, answer);
-  // Signing out while this was loading must not bring the page back.
-  if (data && location.hash === "#activity") render();
+  if (location.hash === "#activity") render();
 }
 
 const OUTCOMES = { ok: "done", started: "started, no result recorded" };
@@ -447,14 +448,22 @@ function render() {
     el("main", {}, PAGES[current][1]().filter(Boolean)));
 }
 
+// Counts sign-ins and sign-outs, so that a late answer cannot bring back a page
+// that was left.
+let visit = 0;
+
 async function load() {
+  const mine = visit;
+  const answer = await api("GET", "overview");
+  if (mine !== visit) return;
   const first = !data;
-  data = await api("GET", "overview");
+  data = answer;
   if (first) openPage();
   else render();
 }
 
 async function start() {
+  visit += 1;
   data = null;
   document.querySelectorAll("dialog").forEach((box) => box.close());
   try {

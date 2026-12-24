@@ -800,6 +800,28 @@ class TestRaces:
         assert len(FakeDsm.logins) == before
 
 
+    def test_a_lost_key_file_stays_closed(self, site, monkeypatch):
+        """Importing a NAS must not write a new file that requires no key."""
+        site.ok("POST", "keys", {"name": "x", "profile": "full", "nas": None})
+        site.ok("POST", "keys/require", {"required": True})
+        TestReview().env(site, monkeypatch)
+        assert site.portal.keys.required
+        (site.config.data_dir / "api_keys.json").unlink()
+        body = {"name": "default", "new_name": "home"}
+        assert site.call("POST", "nas/import", body).status_code == 500
+        assert site.http.post("/mcp").status_code in (401, 503)
+        assert site.reached_mcp == [] and site.config.nas_store.entries() == {}
+
+
+def test_manual_mode_keeps_the_oldest_session(site, monkeypatch):
+    for nas in (HOME, TestReview.OFFICE):
+        site.ok("POST", "nas", nas)
+    monkeypatch.setattr(site.config, "auto_login", False)
+    first = site.server.sessions.pop(HOME["url"])
+    site.server.sessions[HOME["url"]] = first
+    assert site.server._get_base_url({}) == TestReview.OFFICE["url"]
+
+
 class TestActivity:
     def test_a_refused_twin_does_not_hide_an_unfinished_call(self, site):
         def record(outcome, **extra):

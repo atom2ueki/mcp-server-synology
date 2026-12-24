@@ -361,6 +361,7 @@ class Portal:
             "require_fixed": config.require_api_key,
             "profiles": list(PROFILES),
             "mcp_path": config.http_path,
+            "verify_ssl": bool(config.verify_ssl),
         }
 
     async def _activity(self, request: Request, body: dict[str, Any]) -> dict[str, Any]:
