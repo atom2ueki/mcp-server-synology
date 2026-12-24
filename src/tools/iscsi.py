@@ -219,7 +219,7 @@ TOOLS = (
             "required": ["target_id", "lun_uuids"],
         },
         handler="_handle_target_map_lun",
-        annotations=ADDITIVE,
+        annotations=DESTRUCTIVE,
     ),
     ToolSpec(
         name="synology_target_unmap_lun",

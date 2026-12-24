@@ -99,14 +99,12 @@ ADDITIVE = {
     "ds_resume_tasks",
     "synology_lun_create",
     "synology_target_create",
-    "synology_target_map_lun",
     "synology_container_start",
     "synology_container_project_start",
     "synology_container_image_pull",
     "synology_container_registry_download",
     "synology_container_network_create",
     "synology_create_share",
-    "synology_reverse_proxy_create",
     "synology_dsm_update_download",
 }
 
@@ -122,6 +120,7 @@ DESTRUCTIVE = {
     "synology_lun_delete",
     "synology_target_delete",
     "synology_target_unmap_lun",
+    "synology_target_map_lun",  # opens existing data to every initiator of the target
     "synology_container_stop",
     "synology_container_restart",
     "synology_container_delete",
@@ -138,6 +137,7 @@ DESTRUCTIVE = {
     "synology_container_network_delete",
     "synology_nfs_enable",  # enable=false drops live mounts
     "synology_nfs_set_permission",
+    "synology_reverse_proxy_create",  # may publish a service that was local to the NAS
     "synology_reverse_proxy_update",
     "synology_reverse_proxy_delete",
     "synology_set_user",

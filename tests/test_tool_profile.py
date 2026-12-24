@@ -67,6 +67,8 @@ class TestProfiles:
             "synology_add_user_to_group",
             "synology_set_user_permissions",
             "synology_autoblock_allow_add",
+            "synology_target_map_lun",
+            "synology_reverse_proxy_create",
         }
 
     def test_profiles_are_nested(self, monkeypatch):
