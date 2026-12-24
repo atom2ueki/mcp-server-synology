@@ -17,8 +17,11 @@ services:
         required: false
     environment:
       - XDG_CONFIG_HOME=/home/mcpuser/.config
+      - MCP_DATA_DIR=/app/data
     volumes:
       - ./logs:/app/logs
+      # API keys and encrypted NAS accounts, written by the server
+      - synology-mcp-data:/app/data
       # Mount XDG config directory for settings.json
       # On macOS: ~/.config/synology-mcp -> /home/mcpuser/.config/synology-mcp
       # On Linux: ~/.config/synology-mcp -> /home/mcpuser/.config/synology-mcp
@@ -37,3 +40,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  synology-mcp-data:

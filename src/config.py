@@ -13,10 +13,37 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
+from nas_store import NasStore
 from paths import normalize_roots
+from secure_store import StoreError
 
 # Setup logger
 logger = logging.getLogger("synology-mcp")
+
+
+def _env_path(name: str) -> Optional[Path]:
+    """An absolute path from the environment, or None when unset.
+
+    A relative one would resolve against whatever directory each process starts
+    in, so the server and the command line could use different files.
+    """
+    value = os.getenv(name, "").strip()
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise ValueError(f"{name} must be an absolute path: {value}")
+    return path
+
+
+def _env_switch(name: str) -> bool:
+    """A security switch: an unclear value stops startup instead of meaning off."""
+    value = os.getenv(name, "").strip().lower()
+    if value in {"true", "1", "yes", "on"}:
+        return True
+    if value in {"", "false", "0", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be true or false, not {value!r}")
 
 # XDG Base Directory Specification: ~/.config/synology-mcp/
 XDG_CONFIG_HOME: Path = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
@@ -39,6 +66,7 @@ class SynologyConfig:
 
         self._load_env_settings()
         self._load_settings()
+        self._load_stored_nas()
 
     def _load_env_settings(self):
         """Load non-sensitive settings from environment / .env."""
@@ -69,6 +97,13 @@ class SynologyConfig:
             for o in os.getenv("MCP_HTTP_ALLOWED_ORIGINS", "").split(",")
             if o.strip()
         ]
+
+        # API keys and stored NAS accounts, written by the server itself. Kept
+        # apart from settings.json, which Docker mounts read-only.
+        self.data_dir = _env_path("MCP_DATA_DIR") or SETTINGS_FILE.parent
+        self.master_key_file = _env_path("MCP_MASTER_KEY_FILE")
+        # Refuse HTTP requests without an API key even if the key file is gone.
+        self.require_api_key = _env_switch("MCP_REQUIRE_API_KEY")
 
         # Legacy single-NAS env vars (still supported as fallback)
         self.synology_url = os.getenv("SYNOLOGY_URL")
@@ -619,6 +654,41 @@ class SynologyConfig:
             # No settings file
             logger.info(f"No {SETTINGS_FILE} found")
 
+    def _load_stored_nas(self) -> None:
+        """Add the NAS units stored with `synology-mcp nas add`."""
+        self.nas_store = NasStore(self.data_dir, self.master_key_file)
+        self._stored_nas: set[str] = set()
+        # settings.json entries a stored NAS of the same name takes precedence over
+        self.overridden_nas: set[str] = set()
+        try:
+            names = list(self.nas_store.entries())
+        except StoreError as e:
+            # Which settings.json entries the store overrides is unknown now, so
+            # none of them can be trusted to be the account that was asked for.
+            logger.error(f"No NAS is available until this is fixed: {e}")
+            self.nas_configs.clear()
+            self._ignore_env_nas()
+            return
+        for name in names:
+            if name in self.nas_configs:
+                self.overridden_nas.add(name)
+                logger.warning(f"NAS '{name}' is also in {SETTINGS_FILE}; using the stored one")
+            try:
+                self.nas_configs[name] = self.nas_store.nas_config(name)
+                self._stored_nas.add(name)
+            except (StoreError, ValueError) as e:
+                # Not the settings.json entry of the same name either: that
+                # would be a different account from the one asked for.
+                self.nas_configs.pop(name, None)
+                logger.error(f"Skipping stored NAS '{name}': {e}")
+        if names:
+            self._ignore_env_nas()
+
+    def _ignore_env_nas(self) -> None:
+        """Never fall back to SYNOLOGY_URL because a stored NAS failed to load:
+        calls meant for one NAS would then change another."""
+        self.synology_url = self.synology_username = self.synology_password = None
+
     # ------------------------------------------------------------------
     # Public helpers
     # ------------------------------------------------------------------
@@ -741,6 +811,17 @@ class SynologyConfig:
         """
         if not isinstance(device_id, str) or not device_id.strip():
             return False
+        if nas_name in self._stored_nas:
+            account = self.nas_configs[nas_name]
+            try:
+                self.nas_store.set_device_id(
+                    nas_name, device_id, url=account["base_url"], username=account["username"]
+                )
+            except StoreError as e:
+                logger.error(f"Failed to persist device_id for '{nas_name}': {e}")
+                return False
+            self.nas_configs[nas_name]["device_id"] = device_id
+            return True
         if not SETTINGS_FILE.exists():
             return False
 

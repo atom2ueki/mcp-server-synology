@@ -8,7 +8,9 @@ A Model Context Protocol (MCP) server that provides tools for interacting with S
 This server enables secure authentication and session management with Synology NAS systems.
 
 Usage:
-    python main.py
+    python main.py              start the server
+    python main.py keys --help  manage API keys for HTTP clients
+    python main.py nas --help   manage NAS accounts stored encrypted
 
 Configuration:
     All settings are loaded from ~/.config/synology-mcp/settings.json
@@ -69,6 +71,11 @@ def setup_logging(level: str = "INFO"):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        from admin_cli import run
+
+        sys.exit(run(sys.argv[1:]))
+
     from config import config
 
     # Setup logging
