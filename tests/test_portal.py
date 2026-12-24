@@ -1,0 +1,415 @@
+"""The web portal, through its own ASGI app in front of the MCP app."""
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+
+import admin_cli  # noqa: E402
+import mcp_server  # noqa: E402
+import nas_accounts  # noqa: E402
+import portal.accounts as accounts  # noqa: E402
+from api_keys import ApiKeyMiddleware  # noqa: E402
+from nas_store import NasStore  # noqa: E402
+from portal import COOKIE, Portal  # noqa: E402
+
+BASE = "http://127.0.0.1:8765"
+PASSWORD = "correct horse"
+HOME = {
+    "name": "home", "url": "http://home.lan:5000", "username": "mcp",
+    "password": "secret-pw", "verify_ssl": True,
+}  # fmt: skip
+
+
+class FakeDsm:
+    """Stands in for SynologyAuth, for the check and for the live session."""
+
+    otp = False
+    logins: list = []
+    logouts: list = []
+
+    def __init__(self, url, verify_ssl=True):
+        self.url = url
+
+    def login(self, username, password, otp_code=None, device_id=None):
+        self.logins.append((self.url, username, password, otp_code, device_id))
+        code = None
+        if password != "secret-pw":
+            code = 400
+        elif self.otp and device_id != "device-1" and otp_code != "123456":
+            code = 404 if otp_code else 403
+        if code:
+            return {"success": False, "error": {"code": code}}
+        return {"success": True, "data": {"sid": f"sid-{self.url}", "did": "device-1"}}
+
+    def logout(self, sid):
+        self.logouts.append(sid)
+        return {"success": True}
+
+
+class Site:
+    def __init__(self, cfg):
+        self.config = cfg
+        self.server = mcp_server.SynologyMCPServer()
+        self.reached_mcp = []
+
+        async def mcp_app(scope, receive, send):
+            self.reached_mcp.append(scope["path"])
+            await send({"type": "http.response.start", "status": 204, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        self.portal = Portal(
+            self.server,
+            ApiKeyMiddleware(mcp_app, self.server.api_keys),
+            allowed_hosts=["127.0.0.1:8765"],
+        )
+        self.http = TestClient(self.portal, base_url=BASE)
+
+    def call(self, method, path, body=None, **kwargs):
+        if method == "GET":
+            return self.http.get(f"/portal/api/{path}", **kwargs)
+        return self.http.request(method, f"/portal/api/{path}", json=body or {}, **kwargs)
+
+    def ok(self, method, path, body=None):
+        response = self.call(method, path, body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def register(self):
+        code = self.portal.account._setup_code
+        self.ok("POST", "setup", {"code": code, "username": "tony", "password": PASSWORD})
+        return self
+
+
+@pytest.fixture
+def cfg(monkeypatch, tmp_path):
+    cfg = mcp_server.config
+    for name, value in {
+        "data_dir": tmp_path / "data",
+        "require_api_key": False,
+        "portal_enabled": True,
+        "http_path": "/mcp",
+        "nas_configs": {},
+        "_stored_nas": set(),
+        "overridden_nas": set(),
+        "synology_url": None,
+        "synology_username": None,
+        "synology_password": None,
+        "audit_log_path": str(tmp_path / "audit.jsonl"),
+        "confirm_secret_file": str(tmp_path / "confirm"),
+        "auto_login": True,
+        "tool_profile": "full",
+        "nas_store": NasStore(tmp_path / "data"),
+    }.items():
+        monkeypatch.setattr(cfg, name, value, raising=False)
+    # The real cost is tested once; every other test would only wait for it.
+    monkeypatch.setattr(accounts, "_scrypt", lambda pw, salt: salt + pw.encode())
+    monkeypatch.setattr(nas_accounts, "SynologyAuth", FakeDsm)
+    monkeypatch.setattr(mcp_server, "SynologyAuth", FakeDsm)
+    for name, fake_value in {"otp": False, "logins": [], "logouts": []}.items():
+        monkeypatch.setattr(FakeDsm, name, fake_value)
+    return cfg
+
+
+@pytest.fixture
+def new_site(cfg):
+    return Site(cfg)
+
+
+@pytest.fixture
+def site(new_site):
+    return new_site.register()
+
+
+class TestSetup:
+    def test_needs_the_code_from_the_log(self, new_site, caplog):
+        new_site.portal.account._setup_code = None
+        assert new_site.ok("GET", "state") == {"setup": True, "user": None}
+        code = caplog.messages[-1].split(": ")[1]
+        body = {"code": "wrong", "username": "tony", "password": PASSWORD}
+        assert new_site.call("POST", "setup", body).status_code == 403
+        new_site.ok("POST", "setup", {**body, "code": code})
+        assert new_site.ok("GET", "state") == {"setup": False, "user": "tony"}
+
+    def test_closes_after_the_first_account(self, site):
+        code = "abc"
+        site.portal.account._setup_code = code
+        body = {"code": code, "username": "eve", "password": PASSWORD}
+        assert site.call("POST", "setup", body).status_code == 403
+        assert site.portal.account.username == "tony"
+
+    def test_short_password_and_no_account_yet(self, new_site):
+        code = new_site.portal.account._setup_code
+        body = {"code": code, "username": "tony", "password": "short"}
+        assert new_site.call("POST", "setup", body).status_code == 400
+        body = {"username": "", "password": ""}
+        assert new_site.call("POST", "login", body).status_code == 403
+
+    def test_reset_signs_out_and_allows_setup(self, site, cfg, monkeypatch):
+        monkeypatch.setattr(admin_cli, "config", cfg)
+        assert admin_cli.run(["portal", "reset"]) == 0
+        assert site.call("GET", "overview").status_code == 401
+        assert site.ok("GET", "state")["setup"] is True
+
+
+class TestSignIn:
+    def test_everything_needs_a_session(self, site):
+        site.http.cookies.clear()
+        routes = [r for r in site.portal.app.routes if r.path.startswith("/portal/api/")]
+        open_routes = {"state", "setup", "login", "logout"}
+        checked = 0
+        for route in routes:
+            if route.path.rsplit("/", 1)[1] in open_routes:
+                continue
+            for method in route.methods - {"HEAD"}:
+                path = route.path.replace("{name}", "home").removeprefix("/portal/api/")
+                assert site.call(method, path).status_code == 401, route.path
+                checked += 1
+        assert checked >= 10
+
+    def test_an_api_key_is_no_session(self, site):
+        site.http.cookies.clear()
+        key = site.server.api_keys.create("bot")
+        headers = {"Authorization": f"Bearer {key}"}
+        assert site.call("GET", "overview", headers=headers).status_code == 401
+        site.http.cookies.set(COOKIE, key)
+        assert site.call("GET", "overview").status_code == 401
+
+    def test_cookie_flags(self, site):
+        body = {"username": "tony", "password": PASSWORD}
+        cookie = site.call("POST", "login", body).headers["set-cookie"].lower()
+        assert "httponly" in cookie and "samesite=strict" in cookie and "path=/portal" in cookie
+        assert "secure" not in cookie
+        headers = {"X-Forwarded-Proto": "https"}
+        assert (
+            "secure"
+            in site.call("POST", "login", body, headers=headers).headers["set-cookie"].lower()
+        )
+
+    def test_logout_ends_the_session_on_the_server(self, site):
+        token = site.http.cookies[COOKIE]
+        site.ok("POST", "logout")
+        site.http.cookies.set(COOKIE, token)
+        assert site.call("GET", "overview").status_code == 401
+
+    def test_password_change_ends_other_sessions(self, site):
+        other = TestClient(site.portal, base_url=BASE, cookies=dict(site.http.cookies))
+        wrong = {"current": "nope", "new": "another password"}
+        assert site.call("POST", "password", wrong).status_code == 403
+        site.ok("POST", "password", {"current": PASSWORD, "new": "another password"})
+        assert site.call("GET", "overview").status_code == 200
+        assert other.get("/portal/api/overview").status_code == 401
+
+    def test_sessions_expire(self, site, monkeypatch):
+        now = accounts.time.monotonic()
+        monkeypatch.setattr(accounts.time, "monotonic", lambda: now + accounts.SESSION_SECONDS + 1)
+        assert site.call("GET", "overview").status_code == 401
+
+    def test_guessing_is_slowed_down(self, site):
+        wrong = {"username": "tony", "password": "wrong"}
+        codes = [site.call("POST", "login", wrong).status_code for _ in range(7)]
+        assert codes == [403] * 5 + [429] * 2
+        right = {"username": "tony", "password": PASSWORD}
+        assert site.call("POST", "login", right).status_code == 429
+
+    def test_parallel_guesses_do_not_slip_through(self, site):
+        tried = []
+
+        def attempt():
+            tried.append(1)
+            raise accounts.DeniedError("no")
+
+        class Request:
+            client = type("Client", (), {"host": "10.0.0.9"})
+
+        async def burst():
+            jobs = [site.portal._guarded(Request(), attempt) for _ in range(20)]
+            return await asyncio.gather(*jobs, return_exceptions=True)
+
+        site.portal._guessing = asyncio.Lock()
+        asyncio.run(burst())
+        assert len(tried) == accounts.Throttle.FREE
+
+
+def test_password_is_stored_as_a_slow_salted_hash(tmp_path):
+    account = accounts.PortalAccount(tmp_path / "portal.json")
+    account.announce_setup()
+    account.create(account._setup_code, "tony", PASSWORD)
+    stored = (tmp_path / "portal.json").read_text()
+    assert PASSWORD not in stored
+    assert account.verify("tony", PASSWORD)
+    assert not account.verify("tony", PASSWORD + "x")
+    assert not account.verify("eve", PASSWORD)
+
+
+class TestOtherSites:
+    def test_foreign_origin(self, site):
+        site.ok("POST", "keys", {"name": "mac", "profile": "full", "nas": None})
+        body = {"required": True}
+        for origin in ("https://evil.example", "null", "http://127.0.0.1:9999"):
+            response = site.call("POST", "keys/require", body, headers={"Origin": origin})
+            assert response.status_code == 403
+        assert not site.server.api_keys.required
+        assert site.call("POST", "keys/require", body, headers={"Origin": BASE}).status_code == 200
+
+    def test_form_post(self, site):
+        response = site.http.post("/portal/api/keys/require", data={"required": "true"})
+        assert response.status_code == 415
+
+    def test_foreign_host(self, site):
+        for path in ("/portal", "/portal/api/state", "/portal/api/overview"):
+            assert site.http.get(path, headers={"Host": "evil.example"}).status_code == 421
+
+    def test_headers(self, site):
+        for path in ("/portal", "/portal/app.js", "/portal/api/state"):
+            headers = site.http.get(path).headers
+            assert "default-src 'none'" in headers["content-security-policy"]
+            assert "frame-ancestors 'none'" in headers["content-security-policy"]
+
+
+class TestRouting:
+    def test_only_portal_paths_are_taken(self, site):
+        for path in ("/mcp", "/portalx", "/other"):
+            assert site.http.get(path).status_code == 204
+        assert site.reached_mcp == ["/mcp", "/portalx", "/other"]
+        assert site.http.get("/", follow_redirects=False).headers["location"] == "/portal"
+
+    def test_mcp_path_cannot_be_inside_the_portal(self, cfg, monkeypatch):
+        monkeypatch.setattr(cfg, "http_path", "/portal/mcp")
+        with pytest.raises(ValueError, match="MCP_HTTP_PATH"):
+            Site(cfg)
+
+
+class TestNas:
+    def test_add_connects_and_hides_the_password(self, site):
+        assert site.ok("POST", "nas", HOME) == {}
+        overview = site.call("GET", "overview")
+        assert "secret-pw" not in overview.text
+        (nas,) = overview.json()["nas"]
+        assert (nas["name"], nas["source"], nas["connected"]) == ("home", "stored", True)
+        assert site.server._get_base_url({"nas_name": "home"}) == HOME["url"]
+        assert "secret-pw" not in (site.config.data_dir / "nas.json").read_text()
+
+    def test_refused_login_stores_nothing(self, site):
+        response = site.call("POST", "nas", {**HOME, "password": "bad"})
+        assert response.status_code == 400 and "wrong" in response.json()["error"]
+        assert site.ok("GET", "overview")["nas"] == []
+
+    def test_two_factor(self, site, monkeypatch):
+        monkeypatch.setattr(FakeDsm, "otp", True)
+        assert site.call("POST", "nas", HOME).json()["otp_required"] is True
+        assert site.ok("POST", "nas", {**HOME, "otp": "123456"}) == {}
+        assert site.config.nas_configs["home"]["device_id"] == "device-1"
+        # The live session and a later edit use the device token, not a code.
+        assert FakeDsm.logins[-1][3:] == (None, "device-1")
+        site.ok("PUT", "nas/home", {**HOME, "password": "", "note": "attic"})
+        assert site.config.nas_configs["home"]["device_id"] == "device-1"
+
+    def test_duplicates(self, site):
+        site.ok("POST", "nas", HOME)
+        assert site.call("POST", "nas", {**HOME, "url": "http://b.lan:5000"}).status_code == 400
+        assert site.call("POST", "nas", {**HOME, "name": "b"}).status_code == 400
+
+    @pytest.mark.parametrize(
+        "change", [{"url": "http://evil.lan:5000"}, {"username": "x"}, {"verify_ssl": False}]
+    )
+    def test_saved_password_is_not_sent_elsewhere(self, site, change):
+        site.ok("POST", "nas", HOME)
+        before = len(FakeDsm.logins)
+        response = site.call("PUT", "nas/home", {**HOME, "password": "", **change})
+        assert response.status_code == 400 and "password again" in response.json()["error"]
+        assert len(FakeDsm.logins) == before
+
+    def test_edit_moves_the_session(self, site):
+        site.ok("POST", "nas", HOME)
+        site.ok("PUT", "nas/home", {**HOME, "url": "http://new.lan:5000", "write_paths": ["/a"]})
+        assert set(site.server.sessions) == {"http://new.lan:5000"}
+        assert f"sid-{HOME['url']}" in FakeDsm.logouts
+        assert site.server._get_base_url({"nas_name": "home"}) == "http://new.lan:5000"
+        assert list(site.config.nas_configs["home"]["filestation_write_paths"]) == ["/a"]
+
+    def test_remove_disconnects_at_once(self, site):
+        site.ok("POST", "nas", HOME)
+        site.ok("DELETE", "nas/home")
+        assert site.server.sessions == {} and site.config.nas_configs == {}
+        with pytest.raises(Exception):
+            site.server._get_base_url({"nas_name": "home"})
+
+    def test_saved_but_not_connected_is_said(self, site, monkeypatch):
+        def fail(name):
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(site.server, "connect_nas", fail)
+        assert "could not connect" in site.ok("POST", "nas", HOME)["warning"]
+        assert site.call("POST", "nas/home/connect").status_code == 400
+
+    def test_settings_entry_is_read_only_until_imported(self, site):
+        site.config.nas_configs["old"] = {
+            "base_url": "http://old.lan:5000", "username": "mcp", "password": "secret-pw",
+            "verify_ssl": True,
+        }  # fmt: skip
+        assert site.ok("GET", "overview")["nas"][0]["source"] == "settings.json"
+        assert site.call("DELETE", "nas/old").status_code == 404
+        assert site.call("PUT", "nas/old", {**HOME, "password": "x"}).status_code == 404
+        site.ok("POST", "nas/import", {"name": "old", "new_name": "old"})
+        assert site.ok("GET", "overview")["nas"][0]["source"] == "stored"
+        # The file still has it, so removing it here has to say so.
+        assert "settings.json" in site.ok("DELETE", "nas/old")["warning"]
+
+    def test_import_from_env_keeps_limited_keys_working(self, site, monkeypatch):
+        for name, value in (
+            ("url", "http://env.lan:5000"),
+            ("username", "mcp"),
+            ("password", "secret-pw"),
+        ):
+            monkeypatch.setattr(site.config, f"synology_{name}", value)
+        (nas,) = site.ok("GET", "overview")["nas"]
+        assert (nas["name"], nas["source"]) == ("default", "env")
+        site.ok("POST", "keys", {"name": "bot", "profile": "read_only", "nas": ["default"]})
+        assert site.call("POST", "nas", HOME).status_code == 409
+        site.ok("POST", "nas/import", {"name": "default", "new_name": "attic"})
+        overview = site.ok("GET", "overview")
+        assert [(n["name"], n["source"], n["connected"]) for n in overview["nas"]] == [
+            ("attic", "stored", True)
+        ]
+        assert overview["keys"][0]["nas"] == ["attic"]
+        assert set(site.server.nas_name_map) == {"attic"}
+
+
+class TestKeys:
+    def test_create_require_revoke(self, site):
+        site.ok("POST", "nas", HOME)
+        body = {"name": "mac", "profile": "read_only", "nas": ["home"]}
+        token = site.ok("POST", "keys", body)["token"]
+        assert token not in site.call("GET", "overview").text
+        site.ok("POST", "keys/require", {"required": True})
+        headers = {"Authorization": f"Bearer {token}"}
+        assert site.http.post("/mcp", headers=headers).status_code == 204
+        assert site.http.post("/mcp").status_code == 401
+        site.ok("POST", "keys/revoke", {"name": "mac"})
+        assert site.http.post("/mcp", headers=headers).status_code == 401
+
+    def test_bad_input(self, site):
+        for body in (
+            {"name": "mac", "profile": "root", "nas": None},
+            {"name": "mac", "profile": "full", "nas": ["nowhere"]},
+            {"name": "mac", "profile": "full", "nas": "home"},
+            {"name": "mac", "profile": "full", "nas": []},
+            {"profile": "full"},
+        ):
+            assert site.call("POST", "keys", body).status_code == 400, body
+        assert site.ok("GET", "overview")["keys"] == []
+        assert site.call("POST", "keys/require", {"required": "yes"}).status_code == 400
+
+    def test_changes_are_audited_without_secrets(self, site, tmp_path):
+        site.ok("POST", "nas", HOME)
+        token = site.ok("POST", "keys", {"name": "mac", "profile": "full", "nas": None})["token"]
+        log = (tmp_path / "audit.jsonl").read_text()
+        tools = [json.loads(line)["tool"] for line in log.splitlines()]
+        assert tools == ["portal.setup", "portal.nas_add", "portal.key_add"]
+        assert not any(secret in log for secret in ("secret-pw", PASSWORD, token))

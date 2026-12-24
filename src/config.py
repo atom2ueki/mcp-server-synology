@@ -105,6 +105,9 @@ class SynologyConfig:
         # Refuse HTTP requests without an API key even if the key file is gone.
         self.require_api_key = _env_switch("MCP_REQUIRE_API_KEY")
 
+        # The web portal, served next to the MCP endpoint over HTTP
+        self.portal_enabled = os.getenv("MCP_PORTAL", "true").strip().lower() != "false"
+
         # Legacy single-NAS env vars (still supported as fallback)
         self.synology_url = os.getenv("SYNOLOGY_URL")
         self.synology_username = os.getenv("SYNOLOGY_USERNAME")
@@ -683,6 +686,19 @@ class SynologyConfig:
                 logger.error(f"Skipping stored NAS '{name}': {e}")
         if names:
             self._ignore_env_nas()
+
+    def activate_stored_nas(self, name: str) -> None:
+        """Use a stored NAS from now on, without a restart."""
+        self.nas_configs[name] = self.nas_store.nas_config(name)
+        self._stored_nas.add(name)
+        self._ignore_env_nas()
+
+    def deactivate_nas(self, name: str) -> None:
+        self.nas_configs.pop(name, None)
+        self._stored_nas.discard(name)
+
+    def is_stored_nas(self, name: str) -> bool:
+        return name in self._stored_nas
 
     def _ignore_env_nas(self) -> None:
         """Never fall back to SYNOLOGY_URL because a stored NAS failed to load:

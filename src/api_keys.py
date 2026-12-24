@@ -74,14 +74,20 @@ class ApiKeyStore:
             info = self._store.path.stat()
             # Mode and owner too: a file opened up to others must be re-checked.
             stamp = (
-                info.st_mtime_ns, info.st_ctime_ns, info.st_size,
-                info.st_ino, info.st_mode, info.st_uid,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+                info.st_size,
+                info.st_ino,
+                info.st_mode,
+                info.st_uid,
             )
         except FileNotFoundError:
             if self._stamp is not None:
                 # Keys were in force a moment ago. A vanished file must not
                 # quietly turn the server back into an open one.
-                raise StoreError(f"{self._store.path} disappeared while the server was running") from None
+                raise StoreError(
+                    f"{self._store.path} disappeared while the server was running"
+                ) from None
             return
         except OSError as exc:
             raise StoreError(f"cannot read {self._store.path}: {exc}") from exc
@@ -95,7 +101,10 @@ class ApiKeyStore:
                     raise ValueError(f"unknown profile {entry['profile']!r}")
                 nas = entry["nas"]
                 clients[entry["hash"]] = Client(
-                    entry["id"], entry["name"], entry["profile"], None if nas is None else tuple(nas)
+                    entry["id"],
+                    entry["name"],
+                    entry["profile"],
+                    None if nas is None else tuple(nas),
                 )
             required = data.get("require", False)
             if not isinstance(required, bool):
@@ -163,6 +172,16 @@ class ApiKeyStore:
 
         return bool(self._store.update(change))
 
+    def rename_nas(self, old: str, new: str) -> None:
+        """Keep limited keys working when a NAS gets another name."""
+
+        def change(data: dict[str, Any]) -> None:
+            for entry in data.get("keys", []):
+                if entry["nas"]:
+                    entry["nas"] = [new if name == old else name for name in entry["nas"]]
+
+        self._store.update(change)
+
     def set_required(self, required: bool) -> None:
         def change(data: dict[str, Any]) -> None:
             if required and not data.get("keys"):
@@ -208,9 +227,7 @@ class ApiKeyMiddleware:
         if client is not None:
             # The SDK ties an MCP session to this identity, so one client cannot
             # continue a session another client opened.
-            scope["user"] = AuthenticatedUser(
-                AccessToken(token="", client_id=client.id, scopes=[])
-            )
+            scope["user"] = AuthenticatedUser(AccessToken(token="", client_id=client.id, scopes=[]))
         await self.app(scope, receive, send)
 
 

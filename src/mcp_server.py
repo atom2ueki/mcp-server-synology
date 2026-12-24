@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from uuid import uuid4
 
 import urllib3
@@ -576,6 +576,36 @@ class SynologyMCPServer:
             inst_dict.pop(base_url, None)
 
         return base_url
+
+    def connect_nas(self, name: str) -> None:
+        """Log in to a configured NAS now. Blocking; raises when DSM refuses."""
+        url = config.get_synology_config(name)["base_url"].rstrip("/")
+        with self._session_lock(url):
+            self._close_session(url)
+            self._login_nas(name)
+
+    def disconnect_nas(self, name: str) -> None:
+        """Stop using a NAS now: end its session and forget its account."""
+        cfg = config.nas_configs.get(name)
+        if cfg is None:
+            return
+        url = cfg["base_url"].rstrip("/")
+        with self._session_lock(url):
+            config.deactivate_nas(name)
+            self.nas_name_map.pop(name, None)
+            self._close_session(url)
+
+    def _close_session(self, url: str) -> None:
+        session_id = self.sessions.pop(url, None)
+        auth = self.auth_instances.pop(url, None)
+        self.syno_tokens.pop(url, None)
+        for inst_dict in self._service_instance_dicts():
+            inst_dict.pop(url, None)
+        if auth is not None and session_id:
+            try:
+                auth.logout(session_id)
+            except Exception as exc:
+                logger.warning("Could not end the DSM session on %s: %s", url, exc)
 
     @staticmethod
     def _write_error(code: str, exc: ValueError) -> "ToolFailureError":
@@ -2699,7 +2729,10 @@ class SynologyMCPServer:
         """
         # Validate configuration first
         config_errors = config.validate_config()
-        if config_errors and config.auto_login:
+        if config.portal_enabled and not config.has_synology_credentials():
+            # The portal is where the first NAS gets added, so it has to start.
+            logger.warning("No NAS is configured yet; add one in the portal")
+        elif config_errors and config.auto_login:
             error_msg = f"Configuration errors: {', '.join(config_errors)}"
             logger.error(error_msg)
             raise Exception(f"Invalid configuration - stopping server. {error_msg}")
@@ -2717,7 +2750,13 @@ class SynologyMCPServer:
 
         # Attempt auto-login if configured (this will raise exception on failure and stop server)
         logger.info("Attempting auto-login...")
-        await self._auto_login_if_configured()
+        try:
+            await self._auto_login_if_configured()
+        except Exception as exc:
+            if not config.portal_enabled:
+                raise
+            # Stopping would take away the place to correct a changed password.
+            logger.error("%s Correct the account in the portal.", exc)
 
         try:
             import uvicorn
@@ -2756,9 +2795,14 @@ class SynologyMCPServer:
             logger.info(
                 f"Starting Streamable HTTP MCP server on http://{config.http_host}:{config.http_port}{config.http_path}"
             )
+            http_app: Any = ApiKeyMiddleware(app, self.api_keys)
+            if config.portal_enabled:
+                from portal import Portal
+
+                http_app = Portal(self, http_app, allowed_hosts=allowed_hosts)
             server = uvicorn.Server(
                 uvicorn.Config(
-                    ApiKeyMiddleware(app, self.api_keys),
+                    http_app,
                     host=config.http_host,
                     port=config.http_port,
                     log_level="info" if config.debug else "warning",

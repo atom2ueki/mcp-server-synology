@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 import admin_cli  # noqa: E402
 import mcp_server  # noqa: E402
+import nas_accounts  # noqa: E402
 from api_keys import KEY_PREFIX, ApiKeyMiddleware, ApiKeyStore  # noqa: E402
 from nas_store import NasStore  # noqa: E402
 from secure_store import StoreError  # noqa: E402
@@ -31,6 +32,7 @@ def config(monkeypatch, tmp_path):
     for name, value in {
         "data_dir": tmp_path / "data",
         "require_api_key": False,
+        "portal_enabled": False,
         "nas_configs": {"home": nas(HOME), "office": nas(OFFICE)},
         "audit_log_path": str(tmp_path / "audit.jsonl"),
         "confirm_secret_file": str(tmp_path / "confirm"),
@@ -347,7 +349,7 @@ class FakeAuth:
     def __init__(self, url, verify_ssl):
         self.url = url
 
-    def login(self, username, password, otp_code=None):
+    def login(self, username, password, otp_code=None, device_id=None):
         self.seen.append((self.url, username, password, otp_code))
         return self.result
 
@@ -360,7 +362,7 @@ class TestCommandLine:
     @pytest.fixture(autouse=True)
     def use(self, config, monkeypatch):
         monkeypatch.setattr(admin_cli, "config", config)
-        monkeypatch.setattr(admin_cli, "SynologyAuth", FakeAuth)
+        monkeypatch.setattr(nas_accounts, "SynologyAuth", FakeAuth)
         monkeypatch.setattr(FakeAuth, "seen", [])
         self.config = config
 

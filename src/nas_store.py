@@ -90,7 +90,44 @@ class NasStore:
             raise ValueError(
                 "a NAS name is 1-63 letters, digits, dots, dashes or underscores, and not 'default'"
             )
-        if not username or not password:
+        entry = self._entry(url, username, verify_ssl, write_paths, note)
+
+        def change(data: dict[str, Any]) -> None:
+            stored = data.setdefault("nas", {})
+            if name in stored:
+                raise ValueError(f"NAS '{name}' already exists")
+            self._put(stored, name, entry, password, device_id)
+
+        self._store.update(change)
+
+    def replace(
+        self,
+        name: str,
+        *,
+        url: str,
+        username: str,
+        password: str,
+        verify_ssl: bool,
+        device_id: Optional[str] = None,
+        write_paths: Optional[list[str]] = None,
+        note: str = "",
+    ) -> None:
+        """Change a stored account as one step; its name stays."""
+        entry = self._entry(url, username, verify_ssl, write_paths, note)
+
+        def change(data: dict[str, Any]) -> None:
+            stored = data.get("nas", {})
+            if name not in stored:
+                raise ValueError(f"no stored NAS named '{name}'")
+            self._put(stored, name, entry, password, device_id)
+
+        self._store.update(change)
+
+    @staticmethod
+    def _entry(
+        url: str, username: str, verify_ssl: bool, write_paths: Optional[list[str]], note: str
+    ) -> dict[str, Any]:
+        if not username:
             raise ValueError("a NAS needs a user name and a password")
         entry: dict[str, Any] = {
             "url": clean_url(url),
@@ -100,24 +137,29 @@ class NasStore:
         }
         if write_paths:
             entry["filestation_write_paths"] = list(normalize_roots(write_paths))
+        return entry
 
-        def change(data: dict[str, Any]) -> None:
-            stored = data.setdefault("nas", {})
-            if name in stored:
-                raise ValueError(f"NAS '{name}' already exists")
-            same = [n for n, other in stored.items() if other["url"] == entry["url"]]
-            if same:
-                raise ValueError(f"NAS '{same[0]}' already uses {entry['url']}")
-            # A new key would leave the entries sealed with a lost one unreadable
-            # while looking healthy, so only the first entry may create it.
-            entry["secrets"] = self._box.seal(
-                {"password": password, "device_id": device_id},
-                self._context(name, entry),
-                create_key=not stored,
-            )
-            stored[name] = entry
-
-        self._store.update(change)
+    def _put(
+        self,
+        stored: dict[str, Any],
+        name: str,
+        entry: dict[str, Any],
+        password: str,
+        device_id: Optional[str],
+    ) -> None:
+        if not password:
+            raise ValueError("a NAS needs a user name and a password")
+        same = [n for n, other in stored.items() if n != name and other["url"] == entry["url"]]
+        if same:
+            raise ValueError(f"NAS '{same[0]}' already uses {entry['url']}")
+        # A new key would leave the entries sealed with a lost one unreadable
+        # while looking healthy, so only the first entry may create it.
+        entry["secrets"] = self._box.seal(
+            {"password": password, "device_id": device_id},
+            self._context(name, entry),
+            create_key=not stored,
+        )
+        stored[name] = entry
 
     def set_device_id(self, name: str, device_id: str, *, url: str, username: str) -> None:
         """Save a token for the account that logged in, not a later one of that name."""

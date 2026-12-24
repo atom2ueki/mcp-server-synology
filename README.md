@@ -305,7 +305,7 @@ The path is whatever `MCP_HTTP_PATH` is set to (default `/mcp`). No `command`, n
 
 #### API keys
 
-**Without an API key, anything that can reach the HTTP port can call every tool with your NAS account.** A home network is not a safe boundary for that: guests, smart devices and any infected computer are on it too. Create one key per client:
+**Without an API key, anything that can reach the HTTP port can call every tool with your NAS account.** A home network is not a safe boundary for that: guests, smart devices and any infected computer are on it too. Create one key per client, in the [web portal](#️-web-portal) or on the command line:
 
 ```bash
 # In Docker, prefix each command with: docker compose run --rm synology-mcp
@@ -345,6 +345,44 @@ Until then the server accepts requests without a key, as it always did, and logs
 - Leave the published port on loopback (`docker-compose.http.yml` binds `127.0.0.1:8765`) when a reverse proxy on the same host is the only client.
 - `MCP_HTTP_ALLOWED_HOSTS` / `MCP_HTTP_ALLOWED_ORIGINS` protect browsers against DNS rebinding and default to loopback. Behind a reverse proxy set both, minding the differing formats — hosts are bare (`synology-mcp.example.com`), origins are scheme-qualified (`https://synology-mcp.example.com`), as in the commented examples in `docker-compose.http.yml`. They are **not** authentication.
 - Use a [dedicated DSM account](#️-configuration-options) for each NAS: whatever a client may do here, DSM's own permissions still apply.
+
+## 🖥️ Web Portal
+
+Manage NAS units and API keys in the browser. The portal is part of the HTTP server, at `/portal` on the same port:
+
+![NAS units in the web portal](assets/portal-nas.png)
+
+- **NAS units** — add, edit and remove any number of them. Each login is checked before it is stored, including 2FA, and passwords are encrypted and never shown again. Changes apply without a restart.
+- **API keys** — create one per client, choose what it may do and which NAS it may use, revoke it, and require a key from every client.
+
+![API keys in the web portal](assets/portal-keys.png)
+
+### First use
+
+1. Start the server over HTTP ([Docker](#-remote-streamable-http-deployment), or `MCP_HTTP=true python main.py`). It needs no NAS settings: remove `SYNOLOGY_URL`, `SYNOLOGY_USERNAME` and `SYNOLOGY_PASSWORD` and add the NAS in the portal instead.
+2. Open `http://127.0.0.1:8765/portal` and create the portal account. This needs the setup code from the server log, so nobody else on the network can get there first:
+
+   ```bash
+   docker compose -f docker-compose.http.yml logs | grep "setup code"
+   ```
+
+   There is one account. Once it exists, nobody can register another.
+3. Add each NAS with [a DSM account made only for this server](#️-configuration-options).
+4. Create an API key for each client, add it there, then choose **Require keys**.
+
+A NAS that comes from `.env` or `settings.json` is listed too. **Import** stores it encrypted; delete the password from the file afterwards.
+
+### Opening it from another computer
+
+The compose file publishes the port on this computer only. Either put an [HTTPS reverse proxy](#reverse-proxy) in front, or publish it on your home network by changing the port line to `"8765:8765"`. Both need the address you type into the browser in `MCP_HTTP_ALLOWED_HOSTS`, for example `192.168.1.20:8765`. Over plain HTTP, others on the network could read the portal password and the keys; HTTPS prevents that. Do not expose the portal to the internet.
+
+### Details
+
+- The portal password is stored as a salted scrypt hash. Repeated wrong attempts have to wait, up to 15 minutes. A sign-in lasts 12 hours or until the server restarts.
+- An API key never opens the portal, so a client cannot give itself more access.
+- Forgot the password? `python main.py portal reset` removes the portal account and keeps NAS accounts and keys. Then register again with a new setup code.
+- `MCP_PORTAL=false` turns the portal off. The command line does the same work: `python main.py keys` and `python main.py nas`.
+- Portal changes are written to the [audit trail](#-audit-trail-and-tool-annotations).
 
 ## 🌟 Xiaozhi Integration
 
