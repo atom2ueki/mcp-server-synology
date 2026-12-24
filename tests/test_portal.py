@@ -713,6 +713,20 @@ class TestActivity:
         (tmp_path / "audit.jsonl.1").unlink()
         assert site.ok("GET", "activity") == {"enabled": True, "entries": []}
 
+    def test_a_huge_call_hides_nothing(self, site):
+        record = site.server.audit.record
+        done = {"outcome": "ok", "duration_ms": 1.0}
+        record(tool="delete", arguments={"path": "/a/evil"}, risk="destructive", **done)
+        many = {"x": ["y" * 20] * 60_000, **{f"k{i}": 1 for i in range(50_000)}}
+        record(tool="list_shares", arguments=many, risk="read", **done)
+        record(tool="t" * 2_000_000, arguments={"path": "p" * 2_000_000}, risk="read", **done)
+        for _ in range(6000):  # more than a megabyte of ordinary reads
+            with open(site.server.audit.path, "a") as log:
+                log.write(json.dumps({"tool": "x", "risk": "read", "pad": "z" * 200}) + "\n")
+        assert site.ok("GET", "activity?changes=1")["entries"][0]["target"] == "/a/evil"
+        lines = site.server.audit.path.read_text().splitlines()
+        assert max(map(len, lines)) < 20_000
+
     def test_limit(self, site):
         for _ in range(210):
             site.server.audit.record(

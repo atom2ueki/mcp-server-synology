@@ -65,6 +65,7 @@ def is_secret_key(name: str) -> bool:
 # One argument value is truncated to this many characters. `create_file` takes
 # a whole payload; the trail records that it was written, not a copy of it.
 MAX_VALUE_CHARS = 512
+MAX_ARGS_CHARS = 16_000
 
 # Credentials embedded in a URL (ftp://user:pass@host, https://token@host). The
 # Download Station and reverse-proxy tools accept such URIs verbatim.
@@ -146,7 +147,7 @@ def target_of(arguments: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _tail(path: Path, max_bytes: int = 1024 * 1024) -> list[bytes]:
+def _tail(path: Path, max_bytes: int = 16 * 1024 * 1024) -> list[bytes]:
     """The last complete lines of a file; nothing when it does not exist."""
     try:
         with open(path, "rb") as log:
@@ -157,6 +158,19 @@ def _tail(path: Path, max_bytes: int = 1024 * 1024) -> list[bytes]:
     except FileNotFoundError:
         return []
     return lines[1:] if start else lines
+
+
+def _bounded(value: Any) -> Any:
+    """Redacted arguments, or their outline when a client sent very many.
+
+    Each string is already cut, but not their number, and one huge line would
+    push the records before it out of sight.
+    """
+    size = len(json.dumps(value, ensure_ascii=False))
+    if size <= MAX_ARGS_CHARS:
+        return value
+    keys = list(value)[:20] if isinstance(value, dict) else []
+    return {"omitted_chars": size, "keys": [str(key)[:64] for key in keys]}
 
 
 class AuditLog:
@@ -208,10 +222,10 @@ class AuditLog:
             "event": event,
             "run": self.run_id,
             "pid": os.getpid(),
-            "tool": tool,
+            "tool": tool[:MAX_VALUE_CHARS],
             "risk": risk,
-            "target": target_of(arguments),
-            "args": redact(arguments),
+            "target": (target_of(arguments) or "")[:MAX_ARGS_CHARS] or None,
+            "args": _bounded(redact(arguments)),
             "outcome": outcome,
             "duration_ms": round(duration_ms, 1) if duration_ms is not None else None,
         }
