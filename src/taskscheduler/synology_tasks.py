@@ -55,6 +55,7 @@ _REPEAT = {"daily": (0, 1001), "weekly": (0, 1002), "once": (1, 0)}
 
 _PAGE = 50
 _POLL_SECONDS = 2
+_MAX_WAIT_SECONDS = 300
 
 
 def _data(result: Dict[str, Any]) -> Any:
@@ -188,12 +189,13 @@ class SynologyTaskScheduler:
             return {"success": True, "data": self._shape_scheduled(row, _data(result) or {})}
         return {"success": True, "data": self._shape_other(row)}
 
-    def _find(self, name: str, task_id: Optional[int] = None) -> Dict[str, Any]:
-        """The one grid row named `name` (and `task_id`, if given)."""
+    def _find(self, name: str, task_id: Optional[int] = None, kind: Optional[str] = None) -> Dict[str, Any]:
+        """The one grid row named `name` (and with this id and row type, if given)."""
         grid = self._grid()
         if not grid.get("success"):
             return _failed("list tasks", grid)
-        rows = [r for r in grid["data"] if r.get("name") == name and (task_id is None or r.get("id") == task_id)]
+        rows = [r for r in grid["data"] if r.get("name") == name
+                and (task_id is None or r.get("id") == task_id) and (kind is None or r.get("type") == kind)]
         if not rows:
             return {"success": True, "data": None}
         if len(rows) > 1:
@@ -220,7 +222,9 @@ class SynologyTaskScheduler:
                 continue
             described = self._describe(row)
             if not described.get("success"):
-                return described
+                # One unreadable task must not hide the others.
+                tasks.append({**self._shape_other(row), "error": described.get("error")})
+                continue
             tasks.append(described["data"])
         output = self.output_config()
         return {
@@ -241,7 +245,9 @@ class SynologyTaskScheduler:
                 "password_unavailable",
                 "Writing a root-owned script task needs the account password re-confirmed, and none is configured.",
             )
-        result = self._post("SYNO.Core.User.PasswordConfirm", "auth", 2, {"password": password})
+        # No redirects: a 307/308 would re-send the password to its target.
+        result = self._api.post("SYNO.Core.User.PasswordConfirm", "auth", 2,
+                                {"password": json.dumps(password)}, allow_redirects=False)
         token = (_data(result) or {}).get("SynoConfirmPWToken") if result.get("success") else None
         if not token:
             return {"success": False, "step": "confirm password", "error": result.get("error") or {"code": "no_token"}}
@@ -348,18 +354,34 @@ class SynologyTaskScheduler:
         if not written.get("success"):
             return written
 
-        after = self._find(name, written.get("id"))
-        if not after.get("success") or after["data"] is None:
-            return {"success": False, "error": {"code": "read_back_missing", "message": "DSM accepted the write but the task is not listed"}, "before": before}
-        described = self._describe(after["data"])
+        action = "updated" if row else "created"
+        # By kind as well as name: a triggered write returns no id, and a
+        # scheduled task may share the name.
+        after = self._find(name, written.get("id"), want_type)
+        if after.get("success") and after["data"] is None:
+            return {"success": False, "action": action, "error": {"code": "read_back_missing", "message": "DSM accepted the write but the task is not listed"}, "before": before}
+        described = self._describe(after["data"]) if after.get("success") else after
         if not described.get("success"):
-            return described
+            return {**self._unverified(described), "action": action, "before": before}
         after_task = described["data"]
         mismatch = [k for k, v in (("script", script), ("enabled", enable), ("owner", owner)) if after_task.get(k) != v]
-        result = {"success": not mismatch, "action": "updated" if row else "created", "before": before, "after": after_task}
+        result = {"success": not mismatch, "action": action, "before": before, "after": after_task}
         if mismatch:
             result["error"] = {"code": "read_back_mismatch", "message": f"read-back differs in {mismatch}"}
         return result
+
+    @staticmethod
+    def _unverified(read: Dict[str, Any]) -> Dict[str, Any]:
+        """DSM accepted a write, but the read-back `read` failed."""
+        return {
+            "success": False,
+            "step": "read back",
+            "error": {
+                "code": "read_back_failed",
+                "message": "DSM accepted the write, but reading it back failed, so it is unverified. Check with synology_task_list before repeating it.",
+                "cause": read.get("error"),
+            },
+        }
 
     def _write_event(self, name, script, trigger, owner, enable, notify, token, before) -> Dict[str, Any]:
         if before is not None and before.get("trigger") != trigger:
@@ -427,7 +449,7 @@ class SynologyTaskScheduler:
             return _failed("save output setting", result)
         after = self.output_config()
         if not after.get("success"):
-            return after
+            return {**self._unverified(after), "before": before["data"]}
         ok = after["data"]["save_output"] == enable and (not enable or after["data"]["output_path"] == path)
         out = {"success": ok, "before": before["data"], "after": after["data"]}
         if not ok:
@@ -452,6 +474,24 @@ class SynologyTaskScheduler:
         rows = _data(result)
         return {"success": True, "data": rows if isinstance(rows, list) else []}
 
+    @staticmethod
+    def _shape_run(kind: Optional[str], run: Dict[str, Any]) -> Dict[str, Any]:
+        """One row of either kind's run history."""
+        if kind == _EVENT_TYPE:
+            return {
+                "result_id": run.get("result_id"),
+                "trigger": run.get("trigger_event"),
+                "start": run.get("start_time"),
+                "stop": run.get("stop_time"),
+                "exit": run.get("exit_info"),
+            }
+        return {
+            "result_id": run.get("timestamp"),
+            "start": run.get("start_time"),
+            "stop": run.get("stop_time"),
+            "exit": {"exit_code": run.get("exit_code"), "exit_type": run.get("exit_type")},
+        }
+
     def task_result(self, name: str, task_id: Optional[int] = None, result_id: Optional[int] = None) -> Dict[str, Any]:
         """The latest run (or the run `result_id` names), with its output when DSM kept it."""
         found = self._find(name, task_id)
@@ -461,6 +501,7 @@ class SynologyTaskScheduler:
         if row is None:
             return _refused("not_found", f"No task named {name!r}.")
         output = self.output_config()
+        # None when the setting could not be read, which is not the same as off.
         saving = output.get("data", {}).get("save_output") if output.get("success") else None
 
         if row.get("type") == _EVENT_TYPE:
@@ -477,13 +518,7 @@ class SynologyTaskScheduler:
                 "success": True,
                 "task": name,
                 "runs": len(runs),
-                "result": {
-                    "result_id": pick.get("result_id"),
-                    "trigger": pick.get("trigger_event"),
-                    "start": pick.get("start_time"),
-                    "stop": pick.get("stop_time"),
-                    "exit": pick.get("exit_info"),
-                },
+                "result": self._shape_run(_EVENT_TYPE, pick),
             }
             log = self._get("SYNO.Core.EventScheduler", "result_get_file", 1, {"task_name": name, "result_id": pick.get("result_id")})
             if log.get("success"):
@@ -494,7 +529,7 @@ class SynologyTaskScheduler:
                 out["result"]["output"] = None
                 out["output_error"] = log.get("error")
             out["output_saving"] = saving
-            if not saving:
+            if saving is False:
                 out["message"] = "DSM keeps task output only while 'Save output results' is on (synology_task_output_set); runs before that have none."
             return out
 
@@ -513,15 +548,10 @@ class SynologyTaskScheduler:
                 "task": name,
                 "id": row["id"],
                 "runs": len(runs),
-                "result": {
-                    "result_id": pick.get("timestamp"),
-                    "start": pick.get("start_time"),
-                    "stop": pick.get("stop_time"),
-                    "exit": {"exit_code": pick.get("exit_code"), "exit_type": pick.get("exit_type")},
-                },
+                "result": self._shape_run(_SCHEDULED_TYPE, pick),
                 "output_saving": saving,
             }
-            if saving:
+            if saving is not False:
                 log = self._get("SYNO.Core.TaskScheduler", "get_history_log", 1, {"id": row["id"], "timestamp": pick.get("timestamp")})
                 if log.get("success"):
                     d = _data(log) or {}
@@ -546,13 +576,30 @@ class SynologyTaskScheduler:
         if not row.get("can_run", True):
             return _refused("cannot_run", f"DSM does not allow running {name!r} on demand.")
         kind = row.get("type")
+        key = "result_id" if kind == _EVENT_TYPE else "timestamp"
+
+        def history() -> Dict[str, Any]:
+            return self._event_results(name) if kind == _EVENT_TYPE else self._scheduled_results(row["id"])
+
+        seen = set()
+        if wait_seconds > 0:
+            # Without the earlier runs, an old one could pass for this one.
+            prior = history()
+            if not prior.get("success"):
+                return {
+                    "success": False,
+                    "step": "list earlier runs",
+                    "started": False,
+                    "error": {
+                        "code": "history_unavailable",
+                        "message": "The task was not started: its earlier runs could not be read, so the new run's result could not be told apart. Pass wait_seconds=0 to start it without waiting.",
+                        "cause": prior.get("error"),
+                    },
+                }
+            seen = {r.get(key) for r in prior["data"]}
         if kind == _EVENT_TYPE:
-            prior = self._event_results(name)
-            seen = {r.get("result_id") for r in prior.get("data", [])} if prior.get("success") else set()
             result = self._post("SYNO.Core.EventScheduler", "run", 1, {"task_name": name})
         else:
-            prior = self._scheduled_results(row["id"])
-            seen = {r.get("timestamp") for r in prior.get("data", [])} if prior.get("success") else set()
             result = self._post("SYNO.Core.TaskScheduler", "run", 2, {"tasks": [{"id": row["id"], "real_owner": self._real_owner(row)}]})
         if not result.get("success"):
             return _failed("run task", result)
@@ -560,24 +607,34 @@ class SynologyTaskScheduler:
         if wait_seconds <= 0:
             out["message"] = "Started. Read the outcome with synology_task_result."
             return out
-        deadline = time.monotonic() + min(wait_seconds, 300)
+        wait_seconds = min(wait_seconds, _MAX_WAIT_SECONDS)
+        deadline = time.monotonic() + wait_seconds
+        poll_error = None
         while time.monotonic() < deadline:
             time.sleep(_POLL_SECONDS)
-            runs = self._event_results(name) if kind == _EVENT_TYPE else self._scheduled_results(row["id"])
+            runs = history()
+            poll_error = runs.get("error")
             if not runs.get("success"):
                 continue
-            key = "result_id" if kind == _EVENT_TYPE else "timestamp"
             new = [r for r in runs["data"] if r.get(key) not in seen and r.get("stop_time")]
             if new:
                 latest = max(new, key=lambda r: r.get(key) or 0)
                 finished = self.task_result(name, row.get("id") if kind != _EVENT_TYPE else task_id, latest.get(key))
                 out["finished"] = True
+                if not finished.get("success"):
+                    # The run did finish: keep the status the poll returned.
+                    out["result"] = self._shape_run(kind, latest)
+                    out["result_error"] = finished.get("error")
+                    out["message"] = "The run finished, but its full result could not be read; retry with synology_task_result."
+                    return out
                 out["result"] = finished.get("result")
                 for k in ("output_saving", "message", "output_error"):
                     if k in finished:
                         out[k] = finished[k]
                 return out
         out["finished"] = False
+        if poll_error:
+            out["poll_error"] = poll_error
         out["message"] = f"Still running (or not yet recorded) after {wait_seconds}s; read it later with synology_task_result."
         return out
 
@@ -594,7 +651,9 @@ class SynologyTaskScheduler:
         before = described.get("data") if described.get("success") else self._shape_other(row)
         if row.get("type", "").startswith("event"):
             related = self._get("SYNO.Core.EventScheduler", "list_relate", 1, {"task_name": name, "relate_type": 1})
-            dependents = sorted({str(r["task_name"]) for r in (_data(related) or []) if isinstance(r, dict) and r.get("task_name")}) if related.get("success") else []
+            if not related.get("success"):
+                return _failed("check dependent tasks", related)
+            dependents = sorted({str(r["task_name"]) for r in (_data(related) or []) if isinstance(r, dict) and r.get("task_name")})
             if dependents:
                 return _refused("has_dependents", f"{name!r} is depended on by {dependents}; delete or change those first.")
             result = self._post("SYNO.Core.EventScheduler", "delete", 1, {"task_name": name})
