@@ -96,7 +96,7 @@ TOOLS = (
     ),
     ToolSpec(
         name="synology_task_run",
-        description="Run a Task Scheduler task now. With wait_seconds, poll for up to that long (max 300; a DSM request then in progress is allowed to finish) and return the exit status and output of the newest run to finish since the call. DSM gives a run no id to match, so if the same task also runs from its schedule or another caller meanwhile, that run may be the one returned. Requires confirm=true.",
+        description="Run a Task Scheduler task now. With wait_seconds, poll for up to that long (max 300) and return the exit status and output of the newest run to finish since the call. DSM gives a run no id to match, so if the same task also runs from its schedule or another caller meanwhile, that run may be the one returned. Requires confirm=true.",
         schema=nas_required(
             {
                 "name": {
@@ -109,7 +109,7 @@ TOOLS = (
                 },
                 "wait_seconds": {
                     "type": "integer",
-                    "description": "Seconds to wait for the run to finish. Default 0 (return once started).",
+                    "description": "Seconds to wait for the run to finish. Default 0 (return once started). One last check is made when the time is up, so the call can take longer by the time DSM needs to answer it.",
                 },
                 "confirm": {
                     "type": "boolean",

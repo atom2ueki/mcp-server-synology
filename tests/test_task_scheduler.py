@@ -339,6 +339,13 @@ class TestSetTriggered:
         assert not fake.called("SYNO.Core.EventScheduler.Root", "set")
         assert not fake.called("SYNO.Core.User.PasswordConfirm", "auth")
 
+    @pytest.mark.parametrize("trigger, schedule", [("bootup", None), ("schedule", {"hour": 3})])
+    def test_an_id_that_matches_no_task_never_creates_one(self, trigger, schedule):
+        fake = FakeTaskDSM(events=[HDD_DB], scheduled=[SCHEDULED])
+        out = run(fake, lambda t: t.set_script_task("n", "id", trigger, schedule=schedule, task_id=99))
+        assert out["error"]["code"] == "not_found"
+        assert all(how == "get" for *_, how in fake.calls)
+
     def test_kind_change_is_refused(self):
         fake = FakeTaskDSM(events=[HDD_DB])
         out = run(fake, lambda t: t.set_script_task("Synology_HDD_db", "id", "schedule", schedule={"hour": 3}))
@@ -499,6 +506,18 @@ class TestDelete:
         out = run(fake, lambda t: t.delete_task("Synology_HDD_db"))
         assert out["success"] is True and out["deleted"]["name"] == "Synology_HDD_db"
         assert "Synology_HDD_db" not in fake.events
+
+    def test_delete_is_not_confirmed_while_the_name_is_still_listed(self, monkeypatch):
+        fake = FakeTaskDSM(events=[HDD_DB])
+        row, reads = fake.grid()[0], []
+
+        def grid():
+            reads.append(1)
+            return [{**row, "id": row["id"] + len(reads)}]  # a new grid id each time
+
+        monkeypatch.setattr(fake, "grid", grid)
+        out = run(fake, lambda t: t.delete_task("Synology_HDD_db"))
+        assert out["error"]["code"] == "read_back_mismatch"
 
     def test_delete_refuses_while_another_task_depends_on_it(self):
         fake = FakeTaskDSM(events=[HDD_DB], dependents={"Synology_HDD_db": ["after-hdd"]})

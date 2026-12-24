@@ -319,6 +319,9 @@ class SynologyTaskScheduler:
         if not found.get("success"):
             return found
         row = found["data"]
+        if row is None and task_id is not None:
+            # An id names an existing task, so this must not become a create.
+            return _refused("not_found", f"No task named {name!r} with id {task_id}; nothing was saved. Omit id to create one.")
         want_type = _SCHEDULED_TYPE if trigger == "schedule" else _EVENT_TYPE
         if row is not None and row.get("type") != want_type:
             return _refused(
@@ -655,7 +658,8 @@ class SynologyTaskScheduler:
             return _refused("cannot_delete", f"DSM does not allow deleting {name!r}.")
         described = self._describe(row)
         before = described.get("data") if described.get("success") else self._shape_other(row)
-        if row.get("type", "").startswith("event"):
+        by_name = row.get("type", "").startswith("event")  # how DSM identifies a triggered task
+        if by_name:
             related = self._get("SYNO.Core.EventScheduler", "list_relate", 1, {"task_name": name, "relate_type": 1})
             if not related.get("success"):
                 return _failed("check dependent tasks", related)
@@ -667,7 +671,7 @@ class SynologyTaskScheduler:
             result = self._post("SYNO.Core.TaskScheduler", "delete", 2, {"tasks": [{"id": row["id"], "real_owner": self._real_owner(row)}]})
         if not result.get("success"):
             return _failed("delete task", result)
-        gone = self._find(name, row.get("id"))
+        gone = self._find(name, None if by_name else row.get("id"), row.get("type"))
         if not gone.get("success"):
             return {"success": False, "step": "read back", "error": gone.get("error"), "deleted": before}
         if gone["data"] is not None:
