@@ -88,6 +88,9 @@ class ApiKeyStore:
         if stamp == self._stamp:
             return
         data = self._store.load()
+        if not data:
+            # Removed since the stat above; a stored file is never empty.
+            raise StoreError(f"{self._store.path} disappeared while it was read")
         clients = {}
         try:
             for entry in data.get("keys", []):

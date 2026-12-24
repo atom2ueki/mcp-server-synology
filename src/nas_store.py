@@ -108,6 +108,7 @@ class NasStore:
             same = [n for n, other in stored.items() if other["url"] == entry["url"]]
             if same:
                 raise ValueError(f"NAS '{same[0]}' already uses {entry['url']}")
+            self._check_key(stored)
             # A new key would leave the entries sealed with a lost one unreadable
             # while looking healthy, so only the first entry may create it.
             entry["secrets"] = self._box.seal(
@@ -118,6 +119,24 @@ class NasStore:
             stored[name] = entry
 
         self._store.update(change)
+
+    def _check_key(self, stored: dict[str, Any]) -> None:
+        """Refuse to seal with a key that opens none of the stored entries.
+
+        Entries under two different keys could never be read together again.
+        """
+        error = None
+        for name, entry in stored.items():
+            try:
+                self._box.open(entry["secrets"], self._context(name, entry))
+                return
+            except (StoreError, KeyError) as exc:
+                error = exc
+        if error is not None:
+            raise StoreError(
+                f"the master key does not open the stored NAS accounts ({error}). "
+                "Restore the right key, or remove those accounts first."
+            ) from error
 
     def set_device_id(self, name: str, device_id: str, *, url: str, username: str) -> None:
         """Save a token for the account that logged in, not a later one of that name."""

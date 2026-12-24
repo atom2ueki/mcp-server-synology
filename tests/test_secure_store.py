@@ -103,6 +103,23 @@ class TestNasStore:
             store.add("b", **{**NAS, "url": "https://b.lan"})
         assert not (tmp_path / "master.key").exists()
 
+    def test_nothing_is_added_under_a_wrong_master_key(self, tmp_path):
+        store = NasStore(tmp_path)
+        store.add("a", **NAS)
+        key, other = tmp_path / "master.key", {**NAS, "url": "https://b.lan"}
+        right = key.read_bytes()
+        SecretBox(tmp_path / "wrong.key").seal({}, [])
+        key.write_bytes((tmp_path / "wrong.key").read_bytes())
+        before = (tmp_path / "nas.json").read_bytes()
+        with pytest.raises(StoreError, match="does not open the stored"):
+            store.add("b", **other)
+        assert (tmp_path / "nas.json").read_bytes() == before
+        key.write_bytes(right)
+        store.add("b", **other)
+        # One damaged entry does not stand in the way when another one opens.
+        edit(tmp_path / "nas.json", lambda d: d["nas"]["a"].update(secrets="v1.AAAA"))
+        store.add("c", **{**NAS, "url": "https://c.lan"})
+
     def test_same_value_encrypts_differently(self, tmp_path):
         box = SecretBox(tmp_path / "k")
         assert box.seal({"p": 1}, ["x"]) != box.seal({"p": 1}, ["x"])

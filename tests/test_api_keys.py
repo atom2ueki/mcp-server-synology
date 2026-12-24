@@ -340,6 +340,20 @@ class TestStore:
             store.find("x")
 
 
+def test_key_file_removed_while_it_is_read(tmp_path, monkeypatch):
+    store = ApiKeyStore(tmp_path / "api_keys.json")
+    store.create("mac")
+    store.set_required(True)
+    assert store.required
+    other = ApiKeyStore(tmp_path / "api_keys.json")
+    other.create("bot")  # changes the file, so `store` reads it again
+    monkeypatch.setattr(store._store, "load", lambda: {})
+    with pytest.raises(StoreError, match="disappeared"):
+        store.required
+    monkeypatch.undo()
+    assert store.required
+
+
 class FakeAuth:
     result = {"success": True, "data": {"sid": "s", "did": "device-1"}}
     seen: list = []
