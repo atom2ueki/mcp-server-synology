@@ -96,7 +96,7 @@ TOOLS = (
     ),
     ToolSpec(
         name="synology_task_run",
-        description="Run a Task Scheduler task now. With wait_seconds, wait up to that long (max 300) and return the run's exit status and output. Requires confirm=true.",
+        description="Run a Task Scheduler task now. With wait_seconds, wait up to that long (max 300) and return the exit status and output of the newest run to finish since the call. DSM gives a run no id to match, so if the same task also runs from its schedule or another caller meanwhile, that run may be the one returned. Requires confirm=true.",
         schema=nas_required(
             {
                 "name": {
@@ -178,7 +178,7 @@ TOOLS = (
                 },
                 "output_path": {
                     "type": "string",
-                    "description": "Shared-folder path to save it under, e.g. 'docker/task-logs'. Required when enabling with none set; kept when omitted.",
+                    "description": "Shared-folder path to save it under, e.g. 'docker/task-logs'. Required when enabling with none set. When omitted, the path read just before the change is sent back, which would undo a path change made elsewhere at that moment.",
                 },
                 "confirm": {
                     "type": "boolean",

@@ -555,16 +555,17 @@ class SynologyTaskScheduler:
                 "result": self._shape_run(_SCHEDULED_TYPE, pick),
                 "output_saving": saving,
             }
-            if saving is not False:
-                log = self._get("SYNO.Core.TaskScheduler", "get_history_log", 1, {"id": row["id"], "timestamp": pick.get("timestamp")})
-                if log.get("success"):
-                    d = _data(log) or {}
-                    out["result"]["script"] = d.get("script_in")
-                    out["result"]["output"] = d.get("script_out")
-                else:
-                    out["output_error"] = log.get("error")
+            # Asked for even when saving is off now: it may have been on for this run.
+            log = self._get("SYNO.Core.TaskScheduler", "get_history_log", 1, {"id": row["id"], "timestamp": pick.get("timestamp")})
+            if log.get("success"):
+                d = _data(log) or {}
+                out["result"]["script"] = d.get("script_in")
+                out["result"]["output"] = d.get("script_out")
             else:
-                out["message"] = "DSM keeps task output only while 'Save output results' is on (synology_task_output_set)."
+                out["result"]["output"] = None
+                out["output_error"] = log.get("error")
+            if saving is False:
+                out["message"] = "DSM keeps task output only while 'Save output results' is on (synology_task_output_set); runs made while it is off have none."
             return out
 
         return _refused("unsupported_task", f"{name!r} is a {row.get('type')} task; only script tasks have results here.")

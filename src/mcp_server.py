@@ -930,10 +930,13 @@ class SynologyMCPServer:
             details["content_bytes"] = len(content.encode())
             details["content_sha256"] = hashlib.sha256(content.encode()).hexdigest()
         shown = redact(details)
-        if name == "synology_task_set" and "script" in shown:
-            # The script is what is being approved, so show all of it: redact()
-            # cuts at 512 characters and masks parts of URLs.
-            shown["script"] = arguments["script"]
+        if name == "synology_task_set":
+            # What _handle_task_set fills in is part of what is being approved.
+            shown = {"owner": "root", "enable": True, **shown}
+            if "script" in shown:
+                # So is all of the script: redact() cuts at 512 characters and
+                # masks parts of URLs.
+                shown["script"] = arguments["script"]
         return (
             f"Approve {name} with {json.dumps(shown, ensure_ascii=False)}? "
             "This may overwrite or permanently delete data. Trash availability "

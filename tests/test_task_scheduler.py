@@ -80,6 +80,7 @@ class FakeTaskDSM:
         self.results = results or {}
         self.dependents = dependents or {}
         self.history = {}
+        self.logs = {}
         self.calls = []
         self.fail = {}  # (api, method) -> how many successful calls before it fails
         self.next_id = 1001
@@ -174,6 +175,9 @@ class FakeTaskDSM:
             return ok()
         if key == ("SYNO.Core.TaskScheduler", "get_history_status_list"):
             return ok(self.history.get(p["id"], []))
+        if key == ("SYNO.Core.TaskScheduler", "get_history_log"):
+            log = self.logs.get((p["id"], p["timestamp"]))
+            return ok(log) if log else {"success": False, "error": {"code": 117}}
         return {"success": False, "error": {"code": 103}}
 
 
@@ -301,7 +305,7 @@ class TestSetTriggered:
         with patch("utils.synology_api.requests.get", side_effect=fake), patch("utils.synology_api.requests.post", side_effect=post):
             out = tasks().set_script_task("x", "id", **kwargs)
         assert out["step"] == step and out["error"]["code"] == "unexpected_redirect"
-        assert followed and not any(followed)
+        assert followed and all(value is False for value in followed)
 
     def test_read_back_picks_the_updated_task_when_a_scheduled_one_shares_its_name(self):
         fake = FakeTaskDSM(events=[HDD_DB], scheduled=[{**SCHEDULED, "name": "Synology_HDD_db"}])
@@ -457,6 +461,17 @@ class TestRunAndResult:
         out = run(fake, lambda t: t.task_result("Synology_HDD_db"))
         assert out["output_saving"] is None and "message" not in out
 
+    @pytest.mark.parametrize("log, output", [({"script_in": "id", "script_out": "uid=0"}, "uid=0"), (None, None)])
+    def test_scheduled_result_asks_for_the_log_even_with_saving_off_now(self, log, output):
+        fake = FakeTaskDSM(scheduled=[SCHEDULED])
+        fake.history[7] = [{"timestamp": 5, "start_time": "a", "stop_time": "b", "exit_code": 0, "exit_type": "normal"}]
+        if log:
+            fake.logs[(7, 5)] = log
+        out = run(fake, lambda t: t.task_result("n", result_id=5))
+        assert out["success"] is True and out["output_saving"] is False
+        assert out["result"]["output"] == output
+        assert ("output_error" in out) is (log is None)
+
     def test_unknown_task(self):
         out = run(FakeTaskDSM(), lambda t: t.run_task("nope"))
         assert out["error"]["code"] == "not_found"
@@ -541,6 +556,13 @@ class TestServerGuards:
         plan = self.server()._confirmation_plan("synology_task_set", {"name": "x", "script": script, "notify_mail": "y" * 600})
         assert json.dumps(script) in plan
         assert "...(600 chars)" in plan  # other arguments are still cut
+
+    def test_approval_shows_the_defaults_the_handler_fills_in(self):
+        srv = self.server()
+        plan = srv._confirmation_plan("synology_task_set", {"name": "x", "script": "id"})
+        assert '"owner": "root"' in plan and '"enable": true' in plan
+        plan = srv._confirmation_plan("synology_task_set", {"name": "x", "script": "id", "owner": "richard", "enable": False})
+        assert '"owner": "richard"' in plan and '"enable": false' in plan and "root" not in plan
 
     def test_undeclared_argument_is_refused(self):
         srv = self.server()
