@@ -202,12 +202,26 @@ def canonical_path(path: str) -> str:
     return _canonical(path, "path")
 
 
+def split_directory_name(folder_path: str, name: str) -> tuple[str, str]:
+    """The parent folder and leaf name `create_directory` sends to DSM.
+
+    A name containing "/" is a path below ``folder_path``. DSM's CreateFolder
+    takes a single leaf name, so the leading segments extend the parent and
+    ``force_parent`` decides whether missing ones are created. The write guard
+    and the File Station call both use this one rule, so the path that is
+    checked is always the path that is created.
+    """
+    if "\\" in name:
+        raise ValueError(f"Invalid directory name {name!r}: use '/' to separate nested folders")
+    segments = [segment.strip() for segment in name.strip().strip("/").split("/")]
+    if any(segment in {"", ".", ".."} for segment in segments):
+        raise ValueError(f"Invalid directory name {name!r}: empty, '.' or '..' path segment")
+    return "/".join([folder_path.rstrip("/"), *segments[:-1]]), segments[-1]
+
+
 def create_directory_target(folder_path: str, name: str) -> str:
-    """The path `create_directory` will create, using the implementation's clean rule."""
-    clean_name = name.strip().replace("/", "").replace("\\", "")
-    if clean_name in {"", ".", ".."}:
-        raise ValueError("directory name must be a plain name")
-    return posixpath.normpath(f"{folder_path.rstrip('/')}/{clean_name}")
+    """The path `create_directory` will create."""
+    return "/".join(split_directory_name(folder_path, name))
 
 
 def copy_target(destination_folder: str, source_path: str) -> str:

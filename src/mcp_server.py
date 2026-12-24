@@ -832,6 +832,7 @@ class SynologyMCPServer:
             "synology_autoblock_allow_add",
             "synology_autoblock_allow_remove",
             "synology_https_redirect_set",
+            "create_directory",
         }
     )
 

@@ -19,6 +19,7 @@ from typing import Any, BinaryIO, Callable, Dict, Iterator, List, Optional
 
 import requests
 
+from paths import split_directory_name
 from utils.synology_api import SESSION_EXPIRED_CODES, scrub_secrets
 
 logger = logging.getLogger(__name__)
@@ -869,7 +870,7 @@ class SynologyFileStation:
 
         Args:
             folder_path: Parent directory path where the new folder should be created (must start with /)
-            name: Name of the new directory to create
+            name: Name of the new directory to create; "a/b" creates b inside folder_path/a
             force_parent: Whether to create parent directories if they don't exist (default: False)
 
         Returns:
@@ -885,11 +886,8 @@ class SynologyFileStation:
         if not name or name.strip() == "":
             raise Exception("Directory name cannot be empty")
 
-        # Remove any path separators from name
-        clean_name = name.strip().replace("/", "").replace("\\", "")
-
-        if not clean_name:
-            raise Exception("Invalid directory name")
+        # The leading segments of a nested name ("scripts/x") extend the parent.
+        formatted_folder_path, clean_name = split_directory_name(formatted_folder_path, name)
 
         # Use the exact working pattern from the user's request
         data = self._make_request(
