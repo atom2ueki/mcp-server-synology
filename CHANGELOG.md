@@ -20,6 +20,9 @@
 
 ### Fixed
 - File Station request errors no longer contain the DSM session id.
+- **`create_file` no longer reports success for a file it did not write** — without `overwrite=true`,
+  DSM skips an existing destination and still answers `success: true`. An existing destination is
+  now an error, as for `upload_file`, `copy_file` and `move_file`.
 - A tool call cancelled by the client now leaves a `cancelled` audit record.
 - **Audit log no longer breaks every tool call on Windows with Python 3.11/3.12** — `os.fchmod`
   only exists on Windows from Python 3.13, so the 0600 hardening of the audit file raised

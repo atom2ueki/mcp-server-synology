@@ -712,6 +712,8 @@ class SynologyFileStation:
                 )
             if not result.get("success"):
                 error_code = result.get("error", {}).get("code", "unknown")
+                if error_code in (414, 1805):  # 1805 is the Upload API's own code for it
+                    raise FileExistsError(f"Destination path already exists: {formatted_path}")
                 raise Exception(f"Upload failed with error: {error_code}")
 
             return {
@@ -739,11 +741,11 @@ class SynologyFileStation:
             f"{self.api_url}?api=SYNO.FileStation.Upload&version=2&method=upload"
             f"&_sid={self.session_id}"
         )
-        data = {
-            "path": directory,
-            "create_parents": "true",
-            "overwrite": str(overwrite).lower(),
-        }
+        data = {"path": directory, "create_parents": "true"}
+        # Sent only when true, as in upload_file: with "false" DSM skips an
+        # existing file and still reports success.
+        if overwrite:
+            data["overwrite"] = "true"
         # X-SYNO-TOKEN for DSM 7.3.2+ CSRF; requests sets Content-Type with the
         # multipart boundary.
         headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
