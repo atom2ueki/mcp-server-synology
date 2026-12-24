@@ -132,6 +132,13 @@ class SynologyConfig:
             if part.strip()
         )
 
+        # Directory on *this host* that `upload_file` may read from. Unset means
+        # the tool is not registered at all. Relative is a configuration error:
+        # it would resolve against whatever the working directory happens to be.
+        self.upload_dir = os.getenv("MCP_UPLOAD_DIR", "").strip()
+        if self.upload_dir and not os.path.isabs(self.upload_dir):
+            raise ValueError(f"MCP_UPLOAD_DIR must be an absolute path: {self.upload_dir}")
+
     def _check_file_permissions(self, path: Path) -> bool:
         """Check if secrets file has safe permissions (0600 or stricter).
 

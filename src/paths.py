@@ -116,7 +116,7 @@ def admit_write(
     folder plus a name, or both ends of a move. Raises ValueError (including
     PathOutsideRootsError) before anything reaches the NAS.
     """
-    if tool == "create_file":
+    if tool in {"create_file", "upload_file"}:
         return {"path": validate_write_path(arguments["path"], roots)}
 
     if tool == "rename_file":

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+- **`upload_file`** — stream a file of any size from a directory on the server to the NAS.
+  `create_file` takes its content from the model and stops at 8 MiB. The tool is listed only
+  when `MCP_UPLOAD_DIR` is set, so other deployments see no change in `tools/list`. It has no
+  overwrite option: an existing destination is an error. Symlinks in the source path are refused,
+  the byte count is verified on the NAS, and the source is left in place.
+
+### Fixed
+- File Station request errors no longer contain the DSM session id.
+- A tool call cancelled by the client now leaves a `cancelled` audit record.
+
 ### Changed
 - **The usage skill is replaced by an Agent usage section in the README** — `skills/synology-nas/`
   is removed. Its tool-selection, targeting/auth, path, destructive-confirmation and Container
