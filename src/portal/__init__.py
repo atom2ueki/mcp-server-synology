@@ -538,6 +538,8 @@ class Portal:
     async def _remove_nas(self, request: Request, body: dict[str, Any]) -> dict[str, Any]:
         name = request.path_params["name"]
         in_use = config.is_stored_nas(name)
+        # Read first: without the key file, the warning below could not be given.
+        keys = [key["name"] for key in self.keys.entries() if name in (key["nas"] or ())]
         if not config.nas_store.remove(name) and not in_use:
             raise ProblemError(404, f"{name} is not managed here")
         self._record("nas_remove", {"name": name})
@@ -554,7 +556,6 @@ class Portal:
                 "SYNOLOGY_URL and its password are still in the environment. Delete them "
                 "there too, or that account is used after the next restart."
             )
-        keys = [key["name"] for key in self.keys.entries() if name in (key["nas"] or ())]
         if keys:
             warnings.append(
                 f"Keys that still name {name}: {', '.join(keys)}. They would work for "

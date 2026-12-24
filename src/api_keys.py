@@ -134,6 +134,7 @@ class ApiKeyStore:
 
     def entries(self) -> list[dict[str, Any]]:
         """Stored keys without their hashes."""
+        self._check_not_lost()
         return [
             {key: value for key, value in entry.items() if key != "hash"}
             for entry in self._store.load().get("keys", [])
@@ -141,11 +142,14 @@ class ApiKeyStore:
 
     # -- writing ---------------------------------------------------------
 
+    def _check_not_lost(self) -> None:
+        if self._existed and not self._store.path.exists():
+            raise StoreError(f"{self._store.path} disappeared while the server was running")
+
     def _update(self, change: Callable[[dict[str, Any]], Any]) -> Any:
         def checked(data: dict[str, Any]) -> Any:
-            if self._existed and not self._store.path.exists():
-                # Writing would replace a lost file by one that requires no key.
-                raise StoreError(f"{self._store.path} disappeared while the server was running")
+            # Writing would replace a lost file by one that requires no key.
+            self._check_not_lost()
             return change(data)
 
         result = self._store.update(checked)

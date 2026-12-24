@@ -1272,20 +1272,20 @@ class SynologyMCPServer:
         try:
             # In a thread: many handlers resolve the NAS on the event loop, where
             # a login to an unreachable one would stop every other request.
-            resolved: Optional[str]
+            untargeted = (
+                name not in self._SESSION_TOOLS
+                and "nas_name" in (tool.input_schema or {}).get("properties", {})
+                and not execution_arguments.get("nas_name")
+                and not execution_arguments.get("base_url")
+            )
+            resolved = default = self._default_url()
             if self._needs_login(tool, arguments):
                 resolved = await asyncio.to_thread(self._get_base_url, arguments)
                 if risk is Risk.DESTRUCTIVE and resolved != target:
                     raise self._confirmation_error(name, "NAS resolution changed after approval; retry with an explicit target.")
-            else:
-                resolved = self._default_url()
-            if (
-                resolved
-                and name not in self._SESSION_TOOLS
-                and "nas_name" in (tool.input_schema or {}).get("properties", {})
-                and not execution_arguments.get("nas_name")
-                and not execution_arguments.get("base_url")
-            ):
+                if untargeted and default and resolved != default:
+                    raise RuntimeError("The NAS for this call was just removed; try again.")
+            if untargeted and resolved:
                 # The handler must not choose again: the portal may remove this
                 # NAS meanwhile, and the next one would answer in its place.
                 execution_arguments = {**execution_arguments, "base_url": resolved}

@@ -873,6 +873,30 @@ def test_a_read_stays_on_the_nas_it_was_resolved_to(site, monkeypatch):
     assert seen == [HOME["url"]]
 
 
+def test_a_read_fails_when_its_nas_is_removed_before_the_login(site, monkeypatch):
+    server = site.server
+    for nas in (HOME, TestReview.OFFICE):
+        site.ok("POST", "nas", nas)
+    server.sessions.pop(HOME["url"])
+    real = server._get_base_url
+
+    def removed_before(arguments, **kwargs):
+        server.disconnect_nas("home")
+        return real(arguments, **kwargs)
+
+    monkeypatch.setattr(server, "_get_base_url", removed_before)
+    with pytest.raises(RuntimeError, match="just removed"):
+        asyncio.run(server._dispatch_tool("list_shares", {}))
+
+
+def test_no_nas_is_removed_while_the_keys_cannot_be_read(site):
+    site.ok("POST", "nas", HOME)
+    site.ok("POST", "keys", {"name": "x", "profile": "full", "nas": ["home"]})
+    (site.config.data_dir / "api_keys.json").unlink()
+    assert site.call("DELETE", "nas/home").status_code == 500
+    assert "home" in site.config.nas_store.entries()
+
+
 def test_a_session_outside_the_configuration_counts_as_another_nas(site):
     site.ok("POST", "nas", HOME)
     tool, _ = site.server._tool_registry["create_directory"]

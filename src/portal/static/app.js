@@ -373,8 +373,9 @@ const activity = { changes: true, entries: null, enabled: true };
 
 async function loadActivity() {
   const mine = visit;
+  const { changes } = activity;
   const answer = await api("GET", "activity" + (activity.changes ? "?changes=1" : ""));
-  if (mine !== visit) return;
+  if (mine !== visit || changes !== activity.changes) return;
   Object.assign(activity, answer);
   if (location.hash === "#activity") render();
 }
