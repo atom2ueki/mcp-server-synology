@@ -16,6 +16,9 @@
   only exists on Windows from Python 3.13, so the 0600 hardening of the audit file raised
   `AttributeError` and failed each call. It is now applied only where `os.fchmod` exists; POSIX
   behaviour is unchanged.
+- **File Station and Download Station recover from every expired session** — File Station logged in
+  again only on DSM error 119, not on 106 and 107, and Download Station never did, so its tools
+  failed until another tool renewed the session.
 
 ### Changed
 - **The usage skill is replaced by an Agent usage section in the README** — `skills/synology-nas/`
