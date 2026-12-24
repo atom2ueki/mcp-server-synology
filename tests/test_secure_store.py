@@ -201,6 +201,15 @@ class TestConfig:
         assert make().get_synology_config("home")["device_id"] == "fresh-token"
         assert "fresh-token" not in (tmp_path / "data" / "nas.json").read_text()
 
+    def test_device_id_is_not_given_to_a_replacement_account(self, make, tmp_path):
+        store = NasStore(tmp_path / "data")
+        store.add("home", **NAS)
+        running = make()
+        store.remove("home")
+        store.add("home", **{**NAS, "username": "successor"}, device_id="its-own")
+        assert running.save_device_id("home", "old-account-token") is False
+        assert store.nas_config("home")["device_id"] == "its-own"
+
     def test_unreadable_entry_does_not_fall_back_to_settings_json(self, make, tmp_path):
         settings = tmp_path / "cfg" / "settings.json"
         settings.parent.mkdir()
@@ -210,6 +219,7 @@ class TestConfig:
         store = NasStore(tmp_path / "data")
         store.add("home", **NAS)
         assert make().get_synology_config("home")["username"] == "mcp"
+        assert make().overridden_nas == {"home"}
         (tmp_path / "data" / "master.key").unlink()
         assert make().get_nas_names() == ["other"]
         (tmp_path / "data" / "nas.json").write_text("broken")

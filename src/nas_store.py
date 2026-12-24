@@ -119,11 +119,15 @@ class NasStore:
 
         self._store.update(change)
 
-    def set_device_id(self, name: str, device_id: str) -> None:
+    def set_device_id(self, name: str, device_id: str, *, url: str, username: str) -> None:
+        """Save a token for the account that logged in, not a later one of that name."""
+
         def change(data: dict[str, Any]) -> None:
             entry = data.get("nas", {}).get(name)
             if entry is None:
                 raise StoreError(f"NAS '{name}' is not stored")
+            if (entry["url"], entry["username"]) != (url, username):
+                raise StoreError(f"NAS '{name}' was replaced since this server started")
             context = self._context(name, entry)
             secret = self._box.open(entry["secrets"], context)
             entry["secrets"] = self._box.seal(

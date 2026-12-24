@@ -372,6 +372,7 @@ class TestCommandLine:
         client = store.find(token)
         assert (client.name, client.profile, client.nas) == ("bot", "read_only", ("home",))
         assert admin_cli.run(["keys", "require", "on"]) == 0
+        assert "MCP_REQUIRE_API_KEY=true" in capsys.readouterr().err
         assert admin_cli.run(["keys", "list"]) == 0
         assert token not in capsys.readouterr().out
         assert admin_cli.run(["keys", "add", "x", "--nas", "typo"]) == 1
@@ -395,7 +396,9 @@ class TestCommandLine:
         assert (stored["password"], stored["device_id"]) == ("pw", "device-1")
         assert admin_cli.run(["nas", "list"]) == 0
         assert "pw" not in capsys.readouterr().out
+        monkeypatch.setattr(self.config, "overridden_nas", {"garage"})
         assert admin_cli.run(["nas", "remove", "garage"]) == 0
+        assert "settings.json also defines 'garage'" in capsys.readouterr().err
 
     def test_nas_add_never_sends_a_password_to_a_wrong_or_known_address(self, monkeypatch):
         for url in ("https://nas:50011x", HOME + "/"):

@@ -77,6 +77,11 @@ def _keys(args: argparse.Namespace) -> int:
     else:
         store.set_required(args.state == "on")
         print(f"Key required: {'yes' if store.required else 'no'}")
+        if args.state == "on" and not config.require_api_key:
+            print(
+                "Also set MCP_REQUIRE_API_KEY=true, so a lost key file cannot reopen the server.",
+                file=sys.stderr,
+            )
     return 0
 
 
@@ -107,8 +112,7 @@ def _nas(args: argparse.Namespace) -> int:
             raise ValueError(f"the NAS refused the login: {code}{hint}. Nothing was stored.")
         data = result["data"]
         device_id: Optional[str] = (data.get("did") or data.get("device_id")) if otp_code else None
-        if not auth.logout(data["sid"]).get("success"):
-            print("Could not end the test session; DSM will expire it.", file=sys.stderr)
+        logged_out = auth.logout(data["sid"]).get("success")
         only_env_nas = not config.nas_configs and config.has_synology_credentials()
         store.add(
             args.name,
@@ -121,6 +125,8 @@ def _nas(args: argparse.Namespace) -> int:
             note=args.note,
         )
         print(f"Stored {args.name}. Restart the server to use it.")
+        if not logged_out:
+            print("Could not end the test session; DSM will expire it.", file=sys.stderr)
         if otp_code and not device_id:
             print("DSM returned no device token; the next login will need a 2FA code.", file=sys.stderr)
         if only_env_nas:
@@ -135,6 +141,12 @@ def _nas(args: argparse.Namespace) -> int:
         if not store.remove(args.name):
             raise ValueError(f"no stored NAS named '{args.name}'")
         print(f"Removed {args.name}. Restart the server to disconnect it.")
+        if args.name in config.overridden_nas:
+            print(
+                f"settings.json also defines '{args.name}'. After a restart that account is used, "
+                "also by API keys limited to this name. Remove it there too if you do not want that.",
+                file=sys.stderr,
+            )
     return 0
 
 

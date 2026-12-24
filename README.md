@@ -330,7 +330,7 @@ Once every client has its key, refuse requests that carry none:
 python main.py keys require on
 ```
 
-Until then the server accepts requests without a key, as it always did, and logs a warning at startup. Setting `MCP_REQUIRE_API_KEY=true` does the same and also holds if the key file is lost.
+Until then the server accepts requests without a key, as it always did, and logs a warning at startup. Also set `MCP_REQUIRE_API_KEY=true` in the environment: it does the same and still holds if the key file or its volume is lost.
 
 - `--profile` is `full` (default), `no_destructive` or `read_only`, as in [tool profiles](#least-privilege-tool-profiles). It can only narrow the server's own `MCP_TOOL_PROFILE`.
 - `--nas` limits the key to named NAS units; repeat it for more. If another NAS entry has the same address, the limited key is refused there, because both would share one DSM session. The single NAS from `.env` is called `default`.

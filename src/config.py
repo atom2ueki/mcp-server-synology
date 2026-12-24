@@ -658,6 +658,8 @@ class SynologyConfig:
         """Add the NAS units stored with `synology-mcp nas add`."""
         self.nas_store = NasStore(self.data_dir, self.master_key_file)
         self._stored_nas: set[str] = set()
+        # settings.json entries a stored NAS of the same name takes precedence over
+        self.overridden_nas: set[str] = set()
         try:
             names = list(self.nas_store.entries())
         except StoreError as e:
@@ -669,6 +671,7 @@ class SynologyConfig:
             return
         for name in names:
             if name in self.nas_configs:
+                self.overridden_nas.add(name)
                 logger.warning(f"NAS '{name}' is also in {SETTINGS_FILE}; using the stored one")
             try:
                 self.nas_configs[name] = self.nas_store.nas_config(name)
@@ -809,8 +812,11 @@ class SynologyConfig:
         if not isinstance(device_id, str) or not device_id.strip():
             return False
         if nas_name in self._stored_nas:
+            account = self.nas_configs[nas_name]
             try:
-                self.nas_store.set_device_id(nas_name, device_id)
+                self.nas_store.set_device_id(
+                    nas_name, device_id, url=account["base_url"], username=account["username"]
+                )
             except StoreError as e:
                 logger.error(f"Failed to persist device_id for '{nas_name}': {e}")
                 return False
