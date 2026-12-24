@@ -360,13 +360,13 @@ Manage NAS units and API keys in the browser. The portal is part of the HTTP ser
 ### First use
 
 1. Start the server over HTTP ([Docker](#-remote-streamable-http-deployment), or `MCP_HTTP=true python main.py`). It needs no NAS settings: remove `SYNOLOGY_URL`, `SYNOLOGY_USERNAME` and `SYNOLOGY_PASSWORD` and add the NAS in the portal instead.
-2. Open `http://127.0.0.1:8765/portal` and create the portal account. This needs the setup code from the server log, so nobody else on the network can get there first:
+2. Open `http://127.0.0.1:8765/portal` and create the portal account. This needs a setup code that only someone with access to the server can get, so nobody else on the network gets there first:
 
    ```bash
-   docker compose -f docker-compose.http.yml logs | grep "setup code"
+   docker compose -f docker-compose.http.yml exec synology-mcp-http python main.py portal setup-code
    ```
 
-   There is one account. Once it exists, nobody can register another.
+   Without Docker: `python main.py portal setup-code`. There is one account. Once it exists, nobody can register another.
 3. Add each NAS with [a DSM account made only for this server](#️-configuration-options).
 4. Create an API key for each client, add it there, then choose **Require keys**.
 
@@ -378,7 +378,7 @@ The compose file publishes the port on this computer only. Either put an [HTTPS 
 
 ### Details
 
-- The portal password is stored as a salted scrypt hash. Repeated wrong attempts have to wait, up to 15 minutes. A sign-in lasts 12 hours or until the server restarts.
+- The portal password is stored as a salted scrypt hash. After five wrong attempts each further one has to wait, up to a minute. Behind a reverse proxy everyone shares its address for this, unless you set uvicorn's `FORWARDED_ALLOW_IPS` to the proxy's address; the proxy must then set `X-Forwarded-For` itself. A sign-in lasts 12 hours or until the server restarts.
 - An API key never opens the portal, so a client cannot give itself more access.
 - Forgot the password? `python main.py portal reset` removes the portal account and keeps NAS accounts and keys. Then register again with a new setup code.
 - `MCP_PORTAL=false` turns the portal off. The command line does the same work: `python main.py keys` and `python main.py nas`.

@@ -40,7 +40,7 @@ class PortalAccount:
         # Each check needs 32 MiB, so guesses in parallel must not pile up.
         self._hashing = threading.Semaphore(2)
         self._sessions: dict[str, tuple[float, str]] = {}
-        self._setup_code: Optional[str] = None
+        self._announced = False
 
     def _admin(self) -> Optional[dict[str, Any]]:
         return self._store.load().get("admin")
@@ -52,42 +52,66 @@ class PortalAccount:
 
     # -- first use --------------------------------------------------------
 
-    def announce_setup(self) -> bool:
-        """Whether an account must be created; logs the code that allows it.
+    def needs_setup(self) -> bool:
+        """Whether an account must be created; says once where the code is.
 
-        Without the code, whoever on the network opened the page first would own
-        the server. The log is readable only by whoever runs it.
+        Without a code, whoever on the network opened the page first would own
+        the server. The log names the command, not the code: a client may read
+        container logs with a read-only API key.
         """
         if self._admin():
+            self._announced = False
             return False
-        with self._lock:
-            if self._setup_code is None:
-                self._setup_code = "-".join(secrets.token_hex(3) for _ in range(3))
-                logger.warning("Portal setup code: %s", self._setup_code)
+        if not self._announced:
+            self._announced = True
+            logger.warning(
+                "The portal has no account yet. Get the setup code with: "
+                "python main.py portal setup-code"
+            )
         return True
+
+    def setup_code(self) -> str:
+        """The code that allows creating the account; made on first use."""
+
+        def change(data: dict[str, Any]) -> str:
+            if data.get("admin"):
+                raise ValueError("the portal already has an account; 'portal reset' removes it")
+            return data.setdefault("setup_code", "-".join(secrets.token_hex(3) for _ in range(3)))
+
+        return self._store.update(change)
 
     def create(self, code: str, username: str, password: str) -> None:
         username = username.strip()
         if not username or len(username) > 60 or not username.isprintable():
             raise ValueError("Choose a user name of 1-60 characters")
         self._check_new_password(password)
-        expected = self._setup_code
-        if not expected or not hmac.compare_digest(
-            code.strip().lower().encode(), expected.encode()
-        ):
-            raise DeniedError("That is not the setup code in the server log")
+
+        def check(data: dict[str, Any]) -> None:
+            if data.get("admin"):
+                raise DeniedError("The portal already has an account")
+            expected = data.get("setup_code")
+            if not expected or not hmac.compare_digest(
+                code.strip().lower().encode(), expected.encode()
+            ):
+                raise DeniedError("That is not the setup code")
+
+        # Before the slow hash, and again when nobody else can write.
+        check(self._store.load())
         admin = self._record(username, password)
 
         def change(data: dict[str, Any]) -> None:
-            if data.get("admin"):
-                raise DeniedError("The portal already has an account")
+            check(data)
+            del data["setup_code"]
             data["admin"] = admin
 
         self._store.update(change)
-        self._setup_code = None
 
     def reset(self) -> None:
-        self._store.update(lambda data: data.pop("admin", None))
+        def change(data: dict[str, Any]) -> None:
+            data.pop("admin", None)
+            data.pop("setup_code", None)
+
+        self._store.update(change)
 
     # -- password ---------------------------------------------------------
 
@@ -159,7 +183,12 @@ class PortalAccount:
 
 
 class Throttle:
-    """Five wrong guesses from an address, then waits that double up to 15 minutes."""
+    """Five wrong guesses from an address, then waits that double up to a minute.
+
+    Not longer: behind a proxy or Docker everyone shares one address, and a
+    stranger could otherwise keep the owner out. A minute per guess is enough
+    against guessing a password of ten characters.
+    """
 
     FREE = 5
 
@@ -172,7 +201,7 @@ class Throttle:
 
     def failed(self, address: str) -> None:
         count = self._failures.pop(address, (0, 0.0))[0] + 1
-        delay = min(900, 15 * 2 ** (count - self.FREE)) if count >= self.FREE else 0
+        delay = min(60, 15 * 2 ** min(count - self.FREE, 2)) if count >= self.FREE else 0
         if len(self._failures) >= 1000:
             self._failures.pop(next(iter(self._failures)))
         self._failures[address] = (count, time.monotonic() + delay)

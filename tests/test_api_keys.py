@@ -346,7 +346,7 @@ class FakeAuth:
     result = {"success": True, "data": {"sid": "s", "did": "device-1"}}
     seen: list = []
 
-    def __init__(self, url, verify_ssl):
+    def __init__(self, url, verify_ssl, register=True):
         self.url = url
 
     def login(self, username, password, otp_code=None, device_id=None):

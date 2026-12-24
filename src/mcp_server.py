@@ -461,7 +461,9 @@ class SynologyMCPServer:
             if spec.name == "upload_file" and not config.upload_dir:
                 continue
             self._register_tool(spec)
-        if not config.auto_login or not config.has_synology_credentials():
+        # Without a NAS yet, the portal is where one gets added, not a client.
+        waits_for_portal = config.http_enabled and config.portal_enabled
+        if not config.auto_login or not (config.has_synology_credentials() or waits_for_portal):
             for spec in (LOGIN_TOOL, LOGOUT_TOOL):
                 if spec.name in withheld:
                     self._withheld_tools += 1
@@ -582,7 +584,7 @@ class SynologyMCPServer:
         url = config.get_synology_config(name)["base_url"].rstrip("/")
         with self._session_lock(url):
             self._close_session(url)
-            self._login_nas(name)
+            self._login_nas(name if name in config.nas_configs else None)
 
     def disconnect_nas(self, name: str) -> None:
         """Stop using a NAS now: end its session and forget its account."""
@@ -591,9 +593,23 @@ class SynologyMCPServer:
             return
         url = cfg["base_url"].rstrip("/")
         with self._session_lock(url):
-            config.deactivate_nas(name)
             self.nas_name_map.pop(name, None)
+            config.deactivate_nas(name)
             self._close_session(url)
+
+    def replace_nas(self, name: str, old_url: str) -> None:
+        """Switch to the stored account of this name, ending the session of the old one.
+
+        The session goes first: while the new limits are active under a new
+        address, nothing may still reach the old address without them.
+        """
+        old_url = old_url.rstrip("/")
+        with self._session_lock(old_url):
+            for known, url in list(self.nas_name_map.items()):
+                if url == old_url:
+                    self.nas_name_map.pop(known, None)
+            self._close_session(old_url)
+            config.activate_stored_nas(name)
 
     def _close_session(self, url: str) -> None:
         session_id = self.sessions.pop(url, None)
@@ -606,6 +622,19 @@ class SynologyMCPServer:
                 auth.logout(session_id)
             except Exception as exc:
                 logger.warning("Could not end the DSM session on %s: %s", url, exc)
+        if auth is not None:
+            auth.forget()
+
+    def _default_url(self) -> str:
+        """The connected NAS for calls that name none: the first one configured.
+
+        Not the first session, whose order changes whenever one reconnects.
+        """
+        for entry in config.nas_configs.values():
+            url = str(entry["base_url"]).rstrip("/")
+            if url in self.sessions:
+                return url
+        return next(iter(self.sessions))
 
     @staticmethod
     def _write_error(code: str, exc: ValueError) -> "ToolFailureError":
@@ -954,7 +983,7 @@ class SynologyMCPServer:
         elif arguments.get("base_url"):
             target = arguments["base_url"]
         elif getattr(self, "sessions", {}):
-            target = next(iter(self.sessions))
+            target = self._default_url()
         elif len(config.nas_configs) == 1 or not config.nas_configs:
             target = config.get_synology_config().get("base_url")
         else:
@@ -1301,6 +1330,10 @@ class SynologyMCPServer:
                     # Serialize first use so concurrent calls cannot both log
                     # in and leave one cached client holding an overwritten SID.
                     with self._session_lock(target_url):
+                        # The portal may have changed the account meanwhile.
+                        current = config.get_synology_config(configured_name).get("base_url")
+                        if str(current).rstrip("/") != target_url:
+                            raise ValueError(f"NAS '{nas_name}' was just changed; try again")
                         # A session may already exist for this URL without the name
                         # being mapped -- synology_login establishes one but does
                         # not touch nas_name_map. Logging in again would overwrite
@@ -1319,9 +1352,13 @@ class SynologyMCPServer:
         if base_url:
             return base_url.rstrip("/")
 
-        # Fall back to first connected session
+        # Fall back to the first connected NAS
         if self.sessions:
-            return next(iter(self.sessions))
+            return self._default_url()
+        # The only NAS may have been down when the server started.
+        names = self._configured_nas_names()
+        if allow_login and config.auto_login and len(names) == 1:
+            return self._get_base_url({"nas_name": names[0]})
 
         raise Exception("No nas_name or base_url provided and no active sessions.")
 
@@ -2756,7 +2793,7 @@ class SynologyMCPServer:
             if not config.portal_enabled:
                 raise
             # Stopping would take away the place to correct a changed password.
-            logger.error("%s Correct the account in the portal.", exc)
+            logger.error("%s Connect it or correct the account in the portal.", exc)
 
         try:
             import uvicorn

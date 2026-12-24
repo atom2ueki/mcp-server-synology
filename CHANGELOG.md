@@ -4,7 +4,7 @@
 
 ### Added
 - **Web portal** — manage NAS units and API keys in the browser at `/portal` on the HTTP port.
-  Registering its one account needs a setup code from the server log. NAS changes apply without a
+  Registering its one account needs the code from `portal setup-code`. NAS changes apply without a
   restart, and accounts from `.env` or `settings.json` can be imported into encrypted storage. The
   HTTP server now starts without any NAS, and keeps running when a NAS refuses the login.
   `portal reset` helps after a lost password; `MCP_PORTAL=false` turns the portal off.

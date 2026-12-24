@@ -56,6 +56,7 @@ def _parser() -> argparse.ArgumentParser:
 
     portal = areas.add_parser("portal", help="the web portal")
     actions = portal.add_subparsers(dest="action", required=True)
+    actions.add_parser("setup-code", help="print the code for creating the portal account")
     actions.add_parser("reset", help="forget the portal account, e.g. after losing its password")
     return parser
 
@@ -151,6 +152,12 @@ def _nas(args: argparse.Namespace) -> int:
         if not store.remove(args.name):
             raise ValueError(f"no stored NAS named '{args.name}'")
         print(f"Removed {args.name}. Restart the server to disconnect it.")
+        if config.env_nas_returns():
+            print(
+                "SYNOLOGY_URL and its password are still in the environment. After a restart "
+                "that account is used.",
+                file=sys.stderr,
+            )
         if args.name in config.overridden_nas:
             print(
                 f"settings.json also defines '{args.name}'. After a restart that account is used, "
@@ -161,9 +168,13 @@ def _nas(args: argparse.Namespace) -> int:
 
 
 def _portal(args: argparse.Namespace) -> int:
-    PortalAccount(config.data_dir / "portal.json").reset()
+    account = PortalAccount(config.data_dir / "portal.json")
+    if args.action == "setup-code":
+        print(account.setup_code())
+        return 0
+    account.reset()
     print("The portal account is gone and everyone is signed out. NAS accounts and API keys stay.")
-    print("Open the portal to create a new one; the server logs the setup code.")
+    print("To create a new one, run 'portal setup-code' and open the portal.")
     return 0
 
 

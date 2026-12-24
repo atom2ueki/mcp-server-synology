@@ -137,7 +137,7 @@ function setupPage() {
   gate("Create the portal account",
     "This account manages the server. It is separate from your NAS accounts.",
     form([
-      field("Setup code", "code", { required: true, autocomplete: "off", spellcheck: false }, "The server wrote it to its log as “Portal setup code”."),
+      field("Setup code", "code", { required: true, autocomplete: "off", spellcheck: false }, "Run “python main.py portal setup-code” on the server to get it."),
       field("User name", "username", { required: true, autocomplete: "username" }),
       field("Password", "password", { type: "password", required: true, autocomplete: "new-password" }, "At least 10 characters."),
       field("Repeat the password", "again", { type: "password", required: true, autocomplete: "new-password" }),
@@ -164,6 +164,7 @@ function loginPage() {
 function sourceText(nas) {
   if (nas.source === "env") return "From the environment (.env). Its password is stored there unencrypted.";
   if (nas.source === "settings.json") return "From settings.json.";
+  if (nas.source === "unused") return "Stored but not in use. Connect it, or remove it if its password can no longer be decrypted.";
   return "";
 }
 
@@ -232,13 +233,13 @@ function nasRow(nas) {
       el("p", { className: "meta" }, meta),
       [limits, nas.note, sourceText(nas)].filter(Boolean).map((line) => el("p", { className: "meta" }, line))),
     el("div", { className: "actions" },
-      !nas.connected && nas.source !== "env" && el("button", { className: "quiet", onclick: async (event) => {
+      !nas.connected && el("button", { className: "quiet", onclick: async (event) => {
         event.target.disabled = true;
         try { await api("POST", "nas/" + encodeURIComponent(nas.name) + "/connect"); await changed("Connected"); }
         catch (failure) { toast(failure.message, 8); event.target.disabled = false; }
       } }, "Connect"),
-      nas.source === "stored"
-        ? [el("button", { className: "quiet", onclick: () => nasForm(nas) }, "Edit"),
+      nas.source === "stored" || nas.source === "unused"
+        ? [nas.source === "stored" && el("button", { className: "quiet", onclick: () => nasForm(nas) }, "Edit"),
           el("button", { className: "quiet danger", onclick: () => confirmDialog("Remove " + nas.name + "?",
             "Clients lose access to it at once. Nothing on the NAS changes.", "Remove NAS", async () => {
               const answer = await api("DELETE", "nas/" + encodeURIComponent(nas.name));

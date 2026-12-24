@@ -39,7 +39,7 @@ def check_login(
     Returns the trusted-device token to store and whether the session was
     closed. Raises LoginRefusedError.
     """
-    auth = SynologyAuth(url, verify_ssl=verify_ssl)
+    auth = SynologyAuth(url, verify_ssl=verify_ssl, register=False)
     # A device token makes DSM ignore the code, so a new code replaces the token.
     result = auth.login(
         username, password, otp_code=otp_code, device_id=None if otp_code else device_id
@@ -47,6 +47,8 @@ def check_login(
     if not result.get("success"):
         raise LoginRefusedError(result.get("error", {}).get("code", "unknown"))
     data = result["data"]
-    if otp_code:
-        device_id = data.get("did") or data.get("device_id")
+    if otp_code or device_id:
+        # DSM may answer a known token with a new one, which retires the old.
+        known = None if otp_code else device_id
+        device_id = data.get("did") or data.get("device_id") or known
     return device_id, bool(auth.logout(data["sid"]).get("success"))

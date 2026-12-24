@@ -24,7 +24,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from api_keys import PROFILES
 from config import config
 from nas_accounts import LoginRefusedError, check_login
-from nas_store import clean_url
+from nas_store import NAME_RULE, clean_url, usable_name
 from portal.accounts import SESSION_SECONDS, DeniedError, PortalAccount, Throttle
 from secure_store import StoreError
 
@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 COOKIE = "synology_mcp_portal"
 _STATIC = Path(__file__).parent / "static"
+_ASSETS = {f"/portal/{name}": name for name in ("app.js", "style.css", "icon.svg")}
 _MAX_BODY = 64 * 1024
 _HEADERS = {
     "Content-Security-Policy": (
@@ -122,7 +123,11 @@ class Portal:
                 Route(f"{api}/keys/revoke", self._signed_in(self._revoke), methods=["POST"]),
             ]
         )
-        self.account.announce_setup()
+        try:
+            self.account.needs_setup()
+        except StoreError as exc:
+            # A broken portal file must not stop the MCP endpoint.
+            logger.error("Portal: %s", exc)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
@@ -142,7 +147,7 @@ class Portal:
         return refused or FileResponse(_STATIC / "index.html", headers=_HEADERS)
 
     async def _asset(self, request: Request) -> Response:
-        return FileResponse(_STATIC / request.url.path.rsplit("/", 1)[1], headers=_HEADERS)
+        return FileResponse(_STATIC / _ASSETS[request.scope["path"]], headers=_HEADERS)
 
     async def _wrong_host(self, request: Request) -> Optional[Response]:
         if await self._host_check.validate_request(request) is None:
@@ -205,9 +210,11 @@ class Portal:
         if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
             raise ProblemError(415, "Send JSON")
         origin = request.headers.get("origin")
+        # A proxy may drop the port from Host; then the configured origins decide.
         if (
             origin is not None
             and urlsplit(origin).netloc.lower() != request.headers["host"].lower()
+            and origin.lower() not in {o.lower() for o in config.http_allowed_origins or ()}
         ):
             raise ProblemError(403, "This request came from another site")
         raw = b""
@@ -240,7 +247,7 @@ class Portal:
     # -- signing in -------------------------------------------------------
 
     async def _state(self, request: Request, body: dict[str, Any]) -> dict[str, Any]:
-        setup = self.account.announce_setup()
+        setup = self.account.needs_setup()
         return {"setup": setup, "user": None if setup else self._user(request)}
 
     async def _guarded(self, request: Request, attempt: Callable[[], Any]) -> Any:
@@ -323,6 +330,21 @@ class Portal:
                     "note": entry.get("note", ""),
                 }
             )
+        # Added on the command line since the start, or not decryptable.
+        for name, entry in config.nas_store.entries().items():
+            if not config.is_stored_nas(name):
+                nas.append(
+                    {
+                        "name": name,
+                        "url": entry["url"],
+                        "username": entry["username"],
+                        "source": "unused",
+                        "connected": False,
+                        "verify_ssl": entry["verify_ssl"],
+                        "write_paths": entry.get("filestation_write_paths", []),
+                        "note": entry.get("note", ""),
+                    }
+                )
         return {
             "user": self._user(request),
             "nas": nas,
@@ -338,17 +360,18 @@ class Portal:
     def _check_address(self, url: str, own_name: Optional[str] = None) -> str:
         url = clean_url(url)
         for name, entry in config.nas_configs.items():
-            if name != own_name and str(entry["base_url"]).rstrip("/") == url:
+            other = str(entry["base_url"]).rstrip("/")
+            try:
+                other = clean_url(other)
+            except ValueError:
+                pass  # settings.json may hold an address that is refused here
+            if name != own_name and other == url:
                 raise ProblemError(400, f"{name} already uses this address")
         return url
 
-    async def _start_using(self, name: str) -> dict[str, Any]:
-        config.activate_stored_nas(name)
+    async def _connect_now(self, name: str) -> dict[str, Any]:
         if not config.nas_configs[name]["verify_ssl"]:
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        return await self._connect_now(name)
-
-    async def _connect_now(self, name: str) -> dict[str, Any]:
         try:
             await asyncio.to_thread(self.server.connect_nas, name)
         except Exception as exc:
@@ -384,7 +407,8 @@ class Portal:
             note=_text(body, "note", ""),
         )
         self._record("nas_add", {"name": name, "url": url, "username": username})
-        return await self._start_using(name)
+        config.activate_stored_nas(name)
+        return await self._connect_now(name)
 
     async def _edit_nas(self, request: Request, body: dict[str, Any]) -> dict[str, Any]:
         name = request.path_params["name"]
@@ -404,7 +428,10 @@ class Portal:
                     400, "Enter the password again to change the address, user or certificate check"
                 )
             password = old["password"]
-        same_account = (url, username) == (old["base_url"], old["username"])
+        # The device token goes only where it already went, checked as well as before.
+        same_account = (url, username) == (old["base_url"], old["username"]) and (
+            verify_ssl or not old["verify_ssl"]
+        )
         device_id, _ = await asyncio.to_thread(
             check_login,
             url,
@@ -425,8 +452,14 @@ class Portal:
             note=_text(body, "note", ""),
         )
         self._record("nas_edit", {"name": name, "url": url, "username": username})
-        await asyncio.to_thread(self.server.disconnect_nas, name)
-        return await self._start_using(name)
+        new = config.nas_store.nas_config(name)
+        login = ("base_url", "username", "password", "verify_ssl", "device_id")
+        if all(old[key] == new[key] for key in login) and url in self.server.sessions:
+            # Only a note or a limit changed: leave running calls alone.
+            config.activate_stored_nas(name)
+            return {}
+        await asyncio.to_thread(self.server.replace_nas, name, old["base_url"])
+        return await self._connect_now(name)
 
     async def _import_nas(self, request: Request, body: dict[str, Any]) -> dict[str, Any]:
         """Store an account from .env or settings.json, which then no longer needs it."""
@@ -435,45 +468,67 @@ class Portal:
             raise ProblemError(404, f"There is no NAS named {old_name} to import")
         from_env = self._env_nas()
         name = _text(body, "new_name").strip() if from_env else old_name
+        if not from_env and not usable_name(name):
+            raise ProblemError(400, f"Rename {name} in settings.json first: {NAME_RULE}")
         old = config.get_synology_config(old_name)
+        old_url = str(old["base_url"]).rstrip("/")
+        # After a login with a 2FA code, the token may exist only in the session.
+        live = self.server.auth_instances.get(old_url)
         roots = old.get("filestation_write_paths")
         config.nas_store.add(
             name,
-            url=str(old["base_url"]),
+            url=old_url,
             username=old["username"],
             password=old["password"],
             verify_ssl=bool(old["verify_ssl"]),
-            device_id=old.get("device_id"),
+            device_id=getattr(live, "current_device_id", None) or old.get("device_id"),
             write_paths=list(roots) if roots else None,
             note=old.get("note", ""),
         )
         if from_env:
             self.keys.rename_nas(old_name, name)
-            for alias in (old_name, str(old["base_url"]).rstrip("/")):
-                self.server.nas_name_map.pop(alias, None)
         else:
             config.overridden_nas.add(name)
         self._record("nas_import", {"name": name, "from": old_name})
-        return await self._start_using(name)
+        # By the old spelling of the address: the stored one is normalized.
+        await asyncio.to_thread(self.server.replace_nas, name, old_url)
+        return await self._connect_now(name)
 
     async def _remove_nas(self, request: Request, body: dict[str, Any]) -> dict[str, Any]:
         name = request.path_params["name"]
-        if not config.is_stored_nas(name):
+        in_use = config.is_stored_nas(name)
+        if not config.nas_store.remove(name) and not in_use:
             raise ProblemError(404, f"{name} is not managed here")
-        config.nas_store.remove(name)
         self._record("nas_remove", {"name": name})
-        await asyncio.to_thread(self.server.disconnect_nas, name)
+        if in_use:
+            await asyncio.to_thread(self.server.disconnect_nas, name)
+        warnings = []
         if name in config.overridden_nas:
-            return {
-                "warning": f"settings.json also defines {name}. Remove it there too, or that "
+            warnings.append(
+                f"settings.json also defines {name}. Remove it there too, or that "
                 "account is used after the next restart."
-            }
-        return {}
+            )
+        if config.env_nas_returns():
+            warnings.append(
+                "SYNOLOGY_URL and its password are still in the environment. Delete them "
+                "there too, or that account is used after the next restart."
+            )
+        keys = [key["name"] for key in self.keys.entries() if name in (key["nas"] or ())]
+        if keys:
+            warnings.append(
+                f"Keys that still name {name}: {', '.join(keys)}. They would work for "
+                "another NAS you add under this name."
+            )
+        return {"warning": " ".join(warnings)} if warnings else {}
 
     async def _connect(self, request: Request, body: dict[str, Any]) -> dict[str, Any]:
         name = request.path_params["name"]
-        if name not in config.nas_configs:
-            raise ProblemError(404, f"There is no NAS named {name}")
+        if name not in self.server._configured_nas_names():
+            if name not in config.nas_store.entries():
+                raise ProblemError(404, f"There is no NAS named {name}")
+            if self._env_nas():
+                raise ProblemError(409, "Import the NAS from the environment first")
+            config.activate_stored_nas(name)
         try:
             await asyncio.to_thread(self.server.connect_nas, name)
         except Exception as exc:

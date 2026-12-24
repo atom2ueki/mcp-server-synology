@@ -35,6 +35,14 @@ def clean_url(url: str) -> str:
     return urlunsplit((parts.scheme, host, parts.path.rstrip("/"), "", ""))
 
 
+NAME_RULE = "a NAS name is 1-63 letters, digits, dots, dashes or underscores, and not 'default'"
+
+
+def usable_name(name: str) -> bool:
+    # 'default' already means the NAS from the environment.
+    return bool(_NAME.fullmatch(name)) and name.lower() != "default"
+
+
 class NasStore:
     def __init__(self, data_dir: Path, key_path: Optional[Path] = None) -> None:
         self._store = JsonStore(data_dir / "nas.json")
@@ -86,10 +94,8 @@ class NasStore:
         write_paths: Optional[list[str]] = None,
         note: str = "",
     ) -> None:
-        if not _NAME.fullmatch(name) or name.lower() == "default":
-            raise ValueError(
-                "a NAS name is 1-63 letters, digits, dots, dashes or underscores, and not 'default'"
-            )
+        if not usable_name(name):
+            raise ValueError(NAME_RULE)
         entry = self._entry(url, username, verify_ssl, write_paths, note)
 
         def change(data: dict[str, Any]) -> None:

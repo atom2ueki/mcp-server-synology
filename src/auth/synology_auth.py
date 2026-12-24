@@ -79,7 +79,7 @@ def get_auth_for_url(base_url: str) -> Optional["SynologyAuth"]:
 class SynologyAuth:
     """Handles Synology NAS authentication using simple API calls."""
 
-    def __init__(self, base_url: str, verify_ssl: bool = False):
+    def __init__(self, base_url: str, verify_ssl: bool = False, *, register: bool = True):
         self.base_url = base_url.rstrip("/")
         self.verify_ssl = verify_ssl
         self.current_session_id: Optional[str] = None
@@ -106,7 +106,9 @@ class SynologyAuth:
         # separate session (which would leak the orphaned SIDs on the NAS).
         self._relogin_lock = threading.Lock()
         # Register this instance for cross-module discovery (see _AUTH_REGISTRY).
-        _AUTH_REGISTRY[self.base_url] = self
+        # A one-off login check must not take the place of the live session's.
+        if register:
+            _AUTH_REGISTRY[self.base_url] = self
 
     def login(
         self,
@@ -306,6 +308,14 @@ class SynologyAuth:
                 except Exception as exc:  # pragma: no cover - defensive
                     logger.warning("on_relogin callback failed for %s: %s", self.base_url, exc)
             return success
+
+    def forget(self) -> None:
+        """Never log in again by itself, even if DSM did not confirm the logout."""
+        self.on_relogin = None
+        self._credentials = None
+        self.current_device_id = self._cached_device_id = None
+        if _AUTH_REGISTRY.get(self.base_url) is self:
+            del _AUTH_REGISTRY[self.base_url]
 
     def logout(
         self, session_id: Optional[str] = None, session_type: Optional[str] = None

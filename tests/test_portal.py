@@ -3,6 +3,8 @@
 import asyncio
 import json
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -33,7 +35,7 @@ class FakeDsm:
     logins: list = []
     logouts: list = []
 
-    def __init__(self, url, verify_ssl=True):
+    def __init__(self, url, verify_ssl=True, register=True):
         self.url = url
 
     def login(self, username, password, otp_code=None, device_id=None):
@@ -50,6 +52,9 @@ class FakeDsm:
     def logout(self, sid):
         self.logouts.append(sid)
         return {"success": True}
+
+    def forget(self):
+        pass
 
 
 class Site:
@@ -81,7 +86,7 @@ class Site:
         return response.json()
 
     def register(self):
-        code = self.portal.account._setup_code
+        code = self.portal.account.setup_code()
         self.ok("POST", "setup", {"code": code, "username": "tony", "password": PASSWORD})
         return self
 
@@ -127,24 +132,36 @@ def site(new_site):
 
 
 class TestSetup:
-    def test_needs_the_code_from_the_log(self, new_site, caplog):
-        new_site.portal.account._setup_code = None
-        assert new_site.ok("GET", "state") == {"setup": True, "user": None}
-        code = caplog.messages[-1].split(": ")[1]
-        body = {"code": "wrong", "username": "tony", "password": PASSWORD}
-        assert new_site.call("POST", "setup", body).status_code == 403
-        new_site.ok("POST", "setup", {**body, "code": code})
-        assert new_site.ok("GET", "state") == {"setup": False, "user": "tony"}
-
-    def test_closes_after_the_first_account(self, site):
-        code = "abc"
-        site.portal.account._setup_code = code
-        body = {"code": code, "username": "eve", "password": PASSWORD}
+    def test_needs_the_code_which_is_not_in_the_log(self, cfg, monkeypatch, caplog, capsys):
+        site = Site(cfg)
+        assert site.ok("GET", "state") == {"setup": True, "user": None}
+        body = {"code": "", "username": "tony", "password": PASSWORD}
         assert site.call("POST", "setup", body).status_code == 403
-        assert site.portal.account.username == "tony"
+        monkeypatch.setattr(admin_cli, "config", cfg)
+        assert admin_cli.run(["portal", "setup-code"]) == 0
+        code = capsys.readouterr().out.strip()
+        assert code not in caplog.text and "portal setup-code" in caplog.text
+        site.ok("POST", "setup", {**body, "code": code})
+        assert site.ok("GET", "state") == {"setup": False, "user": "tony"}
+        assert admin_cli.run(["portal", "setup-code"]) == 1
+
+    def test_closes_after_the_first_account(self, new_site):
+        code = new_site.portal.account.setup_code()
+        new_site.register()
+        body = {"code": code, "username": "eve", "password": PASSWORD}
+        assert new_site.call("POST", "setup", body).status_code == 403
+        assert new_site.portal.account.username == "tony"
+
+    def test_a_broken_portal_file_leaves_mcp_running(self, cfg):
+        cfg.data_dir.mkdir(mode=0o700)
+        (cfg.data_dir / "portal.json").write_text("{")
+        (cfg.data_dir / "portal.json").chmod(0o600)
+        site = Site(cfg)
+        assert site.http.get("/mcp").status_code == 204
+        assert site.call("GET", "state").status_code == 500
 
     def test_short_password_and_no_account_yet(self, new_site):
-        code = new_site.portal.account._setup_code
+        code = new_site.portal.account.setup_code()
         body = {"code": code, "username": "tony", "password": "short"}
         assert new_site.call("POST", "setup", body).status_code == 400
         body = {"username": "", "password": ""}
@@ -238,8 +255,7 @@ class TestSignIn:
 
 def test_password_is_stored_as_a_slow_salted_hash(tmp_path):
     account = accounts.PortalAccount(tmp_path / "portal.json")
-    account.announce_setup()
-    account.create(account._setup_code, "tony", PASSWORD)
+    account.create(account.setup_code(), "tony", PASSWORD)
     stored = (tmp_path / "portal.json").read_text()
     assert PASSWORD not in stored
     assert account.verify("tony", PASSWORD)
@@ -379,6 +395,182 @@ class TestNas:
         ]
         assert overview["keys"][0]["nas"] == ["attic"]
         assert set(site.server.nas_name_map) == {"attic"}
+
+    @pytest.mark.parametrize("from_env", [True, False])
+    def test_import_closes_the_session_under_the_old_spelling(self, site, monkeypatch, from_env):
+        old = "http://NAS.lan:80"
+        if from_env:
+            for name, value in (("url", old), ("username", "mcp"), ("password", "secret-pw")):
+                monkeypatch.setattr(site.config, f"synology_{name}", value)
+        else:
+            site.config.nas_configs["default"] = {
+                "base_url": old, "username": "mcp", "password": "secret-pw", "verify_ssl": True,
+            }  # fmt: skip
+        site.server.connect_nas("default" if not from_env else None)
+        new = "attic" if from_env else None
+        if not from_env:
+            # 'default' is reserved for the environment.
+            site.config.nas_configs["attic"] = site.config.nas_configs.pop("default")
+        site.ok("POST", "nas/import", {"name": "default" if from_env else "attic", "new_name": new})
+        assert set(site.server.sessions) == {"http://nas.lan"}
+        site.ok("DELETE", "nas/attic")
+        assert site.server.sessions == {}
+
+    def test_removing_names_the_keys_that_stay(self, site):
+        site.ok("POST", "nas", HOME)
+        site.ok("POST", "keys", {"name": "bot", "profile": "full", "nas": ["home"]})
+        assert "bot" in site.ok("DELETE", "nas/home")["warning"]
+
+    def test_device_token_is_not_sent_with_a_weaker_check(self, site, monkeypatch):
+        monkeypatch.setattr(FakeDsm, "otp", True)
+        site.ok("POST", "nas", {**HOME, "otp": "123456"})
+        assert site.call("PUT", "nas/home", {**HOME, "verify_ssl": False}).status_code == 400
+        assert FakeDsm.logins[-1][4] is None
+
+
+def test_a_login_check_does_not_replace_the_live_session(monkeypatch):
+    from auth import synology_auth
+
+    live = synology_auth.SynologyAuth("http://live.lan")
+    monkeypatch.setattr(synology_auth.SynologyAuth, "login", lambda *a, **k: {"success": False})
+    with pytest.raises(nas_accounts.LoginRefusedError):
+        nas_accounts.check_login("http://live.lan", "mcp", "x", verify_ssl=True)
+    assert synology_auth.get_auth_for_url("http://live.lan") is live
+
+
+@pytest.mark.parametrize("portal, offered", [(True, False), (False, True)])
+def test_no_login_tool_while_the_portal_waits_for_a_nas(cfg, monkeypatch, portal, offered):
+    monkeypatch.setattr(cfg, "http_enabled", True)
+    monkeypatch.setattr(cfg, "portal_enabled", portal)
+    assert ("synology_login" in mcp_server.SynologyMCPServer()._tool_registry) is offered
+
+
+class TestReview:
+    """Failures found in review."""
+
+    OFFICE = {**HOME, "name": "office", "url": "http://office.lan:5000"}
+
+    def env(self, site, monkeypatch, url="http://env.lan:5000"):
+        for name, value in (("url", url), ("username", "mcp"), ("password", "secret-pw")):
+            monkeypatch.setattr(site.config, f"synology_{name}", value)
+            monkeypatch.setenv(f"SYNOLOGY_{name}".upper(), value)
+
+    def test_waiting_call_never_gets_another_nas(self, site):
+        for nas in (HOME, self.OFFICE):
+            site.ok("POST", "nas", nas)
+        server = site.server
+        server._close_session(HOME["url"])
+        result = []
+
+        def call():
+            try:
+                result.append(server._get_base_url({"nas_name": "home"}))
+            except Exception as exc:
+                result.append(exc)
+
+        with server._session_lock(HOME["url"]):
+            waiting = threading.Thread(target=call)
+            waiting.start()
+            time.sleep(0.2)
+            assert not result
+            server.disconnect_nas("home")
+        waiting.join(5)
+        assert isinstance(result[0], ValueError)
+        assert "home" not in server.nas_name_map
+
+    def test_waiting_call_does_not_use_a_changed_address(self, site):
+        site.ok("POST", "nas", HOME)
+        server = site.server
+        real = server._session_lock
+
+        def lock_after_edit(url):
+            server._session_lock = real
+            site.config.nas_configs["home"] = {
+                **site.config.nas_configs["home"], "base_url": "http://new.lan:5000",
+            }  # fmt: skip
+            return real(url)
+
+        server._close_session(HOME["url"])
+        server._session_lock = lock_after_edit
+        with pytest.raises(ValueError, match="just changed"):
+            server._get_base_url({"nas_name": "home"})
+        assert server.sessions == {}
+
+    def test_default_nas_and_session_survive_a_note(self, site):
+        for nas in (HOME, self.OFFICE):
+            site.ok("POST", "nas", nas)
+        site.ok("PUT", "nas/home", {**HOME, "password": "", "note": "x", "write_paths": ["/a"]})
+        assert FakeDsm.logouts.count(f"sid-{HOME['url']}") == 2  # the two login checks
+        assert site.server._get_base_url({}) == HOME["url"]
+        assert site.config.file_station_write_paths_for(HOME["url"]) == ("/a",)
+        # A full reconnect puts its session last, and it is still the default.
+        site.ok("PUT", "nas/home", {**HOME, "username": "other"})
+        assert list(site.server.sessions)[0] == self.OFFICE["url"]
+        assert site.server._get_base_url({}) == HOME["url"]
+
+    def test_env_nas_that_was_down_at_start(self, site, monkeypatch):
+        self.env(site, monkeypatch)
+        assert site.server._get_base_url({}) == "http://env.lan:5000"
+        site.server.sessions.clear()
+        site.ok("POST", "nas/default/connect")
+        assert site.ok("GET", "overview")["nas"][0]["connected"] is True
+
+    def test_renewed_device_token_is_kept(self, site, monkeypatch):
+        monkeypatch.setattr(FakeDsm, "otp", True)
+        site.ok("POST", "nas", {**HOME, "otp": "123456"})
+        reply = {"success": True, "data": {"sid": "s", "did": "device-2"}}
+        monkeypatch.setattr(FakeDsm, "login", lambda *a, **k: reply)
+        site.ok("PUT", "nas/home", {**HOME, "password": "", "note": "x"})
+        assert site.config.nas_store.nas_config("home")["device_id"] == "device-2"
+
+    def test_env_import_keeps_the_2fa_token_and_removal_warns(self, site, monkeypatch):
+        self.env(site, monkeypatch)
+        site.server._get_base_url({})
+        site.server.auth_instances["http://env.lan:5000"].current_device_id = "device-1"
+        monkeypatch.setattr(FakeDsm, "otp", True)
+        assert site.ok("POST", "nas/import", {"name": "default", "new_name": "attic"}) == {}
+        assert "SYNOLOGY_URL" in site.ok("DELETE", "nas/attic")["warning"]
+
+    def test_settings_name_that_cannot_be_stored(self, site):
+        site.config.nas_configs["Living Room"] = {
+            "base_url": "http://a.lan", "username": "mcp", "password": "x", "verify_ssl": True,
+        }  # fmt: skip
+        response = site.call("POST", "nas/import", {"name": "Living Room"})
+        assert response.status_code == 400 and "settings.json" in response.json()["error"]
+
+    def test_stored_but_unused_entry_can_be_connected_or_removed(self, site):
+        for nas in (HOME, self.OFFICE):
+            site.ok("POST", "nas", nas)
+            site.server.disconnect_nas(nas["name"])
+        sources = {nas["name"]: nas["source"] for nas in site.ok("GET", "overview")["nas"]}
+        assert sources == {"home": "unused", "office": "unused"}
+        site.ok("POST", "nas/home/connect")
+        (site.config.data_dir / "master.key").unlink()
+        assert site.call("POST", "nas/office/connect").status_code in (400, 500)
+        site.ok("DELETE", "nas/office")
+        assert [nas["name"] for nas in site.ok("GET", "overview")["nas"]] == ["home"]
+
+    def test_configured_origin_behind_a_proxy_that_drops_the_port(self, site, monkeypatch):
+        monkeypatch.setattr(site.config, "http_allowed_origins", ["https://nas.example:8443"])
+        headers = {"Origin": "https://nas.example:8443"}
+        assert site.call("POST", "logout", headers=headers).status_code == 200
+
+    def test_portal_switch(self, monkeypatch):
+        import config as config_module
+
+        for value, expected in (("", True), ("0", False), ("off", False), ("true", True)):
+            monkeypatch.setenv("MCP_PORTAL", value)
+            assert config_module._env_switch("MCP_PORTAL", default=True) is expected
+
+
+def test_forgotten_auth_never_logs_in_again(monkeypatch):
+    from auth import synology_auth
+
+    auth = synology_auth.SynologyAuth("http://gone.lan")
+    auth._credentials = ("mcp", "x")
+    auth.forget()
+    assert synology_auth.get_auth_for_url("http://gone.lan") is None
+    assert auth.relogin("old") is False
 
 
 class TestKeys:

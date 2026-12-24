@@ -36,12 +36,14 @@ def _env_path(name: str) -> Optional[Path]:
     return path
 
 
-def _env_switch(name: str) -> bool:
+def _env_switch(name: str, default: bool = False) -> bool:
     """A security switch: an unclear value stops startup instead of meaning off."""
     value = os.getenv(name, "").strip().lower()
+    if not value:
+        return default
     if value in {"true", "1", "yes", "on"}:
         return True
-    if value in {"", "false", "0", "no", "off"}:
+    if value in {"false", "0", "no", "off"}:
         return False
     raise ValueError(f"{name} must be true or false, not {value!r}")
 
@@ -106,7 +108,7 @@ class SynologyConfig:
         self.require_api_key = _env_switch("MCP_REQUIRE_API_KEY")
 
         # The web portal, served next to the MCP endpoint over HTTP
-        self.portal_enabled = os.getenv("MCP_PORTAL", "true").strip().lower() != "false"
+        self.portal_enabled = _env_switch("MCP_PORTAL", default=True)
 
         # Legacy single-NAS env vars (still supported as fallback)
         self.synology_url = os.getenv("SYNOLOGY_URL")
@@ -697,6 +699,12 @@ class SynologyConfig:
         self.nas_configs.pop(name, None)
         self._stored_nas.discard(name)
 
+    def env_nas_returns(self) -> bool:
+        """Whether a restart would use SYNOLOGY_URL again: no named NAS is left."""
+        env = ("SYNOLOGY_URL", "SYNOLOGY_USERNAME", "SYNOLOGY_PASSWORD")
+        others = set(self.nas_configs) - self._stored_nas
+        return all(os.getenv(v) for v in env) and not others and not self.nas_store.entries()
+
     def is_stored_nas(self, name: str) -> bool:
         return name in self._stored_nas
 
@@ -793,9 +801,14 @@ class SynologyConfig:
         Args:
             nas_name: Key from secrets.json (e.g. 'nas1'). If None, returns
                       the first configured NAS or falls back to .env values.
+
+        Raises ValueError for a name that is not configured (any more): the
+        caller asked for that NAS, and must not get another one.
         """
         if nas_name and nas_name in self.nas_configs:
             return self.nas_configs[nas_name]
+        if nas_name and (self.nas_configs or nas_name != "default"):
+            raise ValueError(f"NAS '{nas_name}' is not configured")
 
         # Return first available from secrets.json
         if self.nas_configs:
