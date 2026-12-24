@@ -690,39 +690,19 @@ class SynologyFileStation:
             temp_file_path = temp_file.name
 
         try:
-            # Use context manager for session to prevent resource leak
-            with requests.Session() as session:
-                with open(temp_file_path, "rb") as payload:
-                    # Build URL with parameters
-                    url = f"{self.api_url}?api=SYNO.FileStation.Upload&version=2&method=upload&_sid={self.session_id}"
-
-                    # Create multipart data
-                    files = {"file": (filename, payload, media_type)}
-
-                    data = {
-                        "path": directory,
-                        "create_parents": "true",
-                        "overwrite": str(overwrite).lower(),
-                    }
-
-                    # Make the request — thread X-SYNO-TOKEN for DSM 7.3.2+ CSRF;
-                    # let requests set Content-Type with the multipart boundary.
-                    upload_headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
-                    response = session.post(
-                        url,
-                        files=files,
-                        data=data,
-                        headers=upload_headers,
-                        verify=self.verify_ssl,
-                        timeout=15,
-                    )
-                    response.raise_for_status()
-
-                    result = response.json()
-
-                    if not result.get("success"):
-                        error_code = result.get("error", {}).get("code", "unknown")
-                        raise Exception(f"Upload failed with error: {error_code}")
+            result = self._post_content(temp_file_path, directory, filename, media_type, overwrite)
+            # DSM refused the session before storing anything, so sending again is safe.
+            if (
+                not result.get("success")
+                and result.get("error", {}).get("code") in SESSION_EXPIRED_CODES
+                and self._relogin_and_refresh()
+            ):
+                result = self._post_content(
+                    temp_file_path, directory, filename, media_type, overwrite
+                )
+            if not result.get("success"):
+                error_code = result.get("error", {}).get("code", "unknown")
+                raise Exception(f"Upload failed with error: {error_code}")
 
             return {
                 "success": True,
@@ -740,6 +720,34 @@ class SynologyFileStation:
                 os.unlink(temp_file_path)
             except Exception:
                 pass  # Ignore cleanup errors
+
+    def _post_content(
+        self, source: str, directory: str, filename: str, media_type: str, overwrite: bool
+    ) -> Dict[str, Any]:
+        """Send one small file with the current session and return DSM's answer."""
+        url = (
+            f"{self.api_url}?api=SYNO.FileStation.Upload&version=2&method=upload"
+            f"&_sid={self.session_id}"
+        )
+        data = {
+            "path": directory,
+            "create_parents": "true",
+            "overwrite": str(overwrite).lower(),
+        }
+        # X-SYNO-TOKEN for DSM 7.3.2+ CSRF; requests sets Content-Type with the
+        # multipart boundary.
+        headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
+        with requests.Session() as session, open(source, "rb") as payload:
+            response = session.post(
+                url,
+                files={"file": (filename, payload, media_type)},
+                data=data,
+                headers=headers,
+                verify=self.verify_ssl,
+                timeout=15,
+            )
+            response.raise_for_status()
+            return response.json()
 
     def upload_file(
         self, source: BinaryIO, path: str, cancelled: Callable[[], bool] = lambda: False
