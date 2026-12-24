@@ -375,6 +375,24 @@ class TestMoveFileRename:
             ("rename", "/share/dst/clip.mp4", "case_01.mp4"),
         ]
 
+    def test_overwrite_never_reaches_a_file_with_the_old_name(self, monkeypatch):
+        dirs, taken = {"/share/src", "/share/dst"}, "/share/src/new.mp4"
+        fs, _ = self.build(monkeypatch, dirs=dirs, files={taken})
+        flags = []
+        monkeypatch.setattr(fs, "_move_into_folder", lambda s, d, o: flags.append(o))
+        fs.move_file("/share/src/clip.mp4", "/share/dst/new.mp4", overwrite=True)
+        assert flags == [False]
+        fs, calls = self.build(monkeypatch, dirs=dirs, files={taken, "/share/dst/new.mp4"})
+        with pytest.raises(Exception, match="Rename the source first"):
+            fs.move_file("/share/src/clip.mp4", "/share/dst/new.mp4", overwrite=True)
+        assert calls == []
+
+    def test_move_into_itself_changes_nothing(self, monkeypatch):
+        fs, calls = self.build(monkeypatch, dirs={"/share/a"})
+        with pytest.raises(ValueError, match="into itself"):
+            fs.move_file("/share/a", "/share/a/b")
+        assert calls == []
+
     def test_same_name_different_directory_is_a_plain_move(self, monkeypatch):
         """Same basename in a different directory = plain move, no rename."""
         fs, calls = self.build(monkeypatch, dirs={"/share/src", "/share/dst"})

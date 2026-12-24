@@ -1173,6 +1173,10 @@ class SynologyFileStation:
         formatted_source = self._format_path(source_path)
         formatted_dest = self._format_path(destination_path)
 
+        if formatted_dest.startswith(formatted_source.rstrip("/") + "/"):
+            # Before the rename below, which would leave the source renamed.
+            raise ValueError(f"Cannot move {formatted_source} into itself: {formatted_dest}")
+
         # SYNO.FileStation.CopyMove takes `dest_folder_path` and cannot rename on
         # the way, so a destination ending in a new filename used to fail with
         # 1002/408. Honour the documented "full path with new name" form by
@@ -1210,7 +1214,14 @@ class SynologyFileStation:
             # destination; if that name is taken here, move first and rename after.
             staged = f"{src_parent}/{new_name}"
             if self._is_directory(staged) or self._path_exists(staged):
-                self._move_into_folder(formatted_source, dest_parent, overwrite)
+                if self._path_exists(f"{dest_parent}/{new_name}"):
+                    raise Exception(
+                        f"Cannot replace {dest_parent}/{new_name}: {staged} also exists. "
+                        "Rename the source first."
+                    )
+                # Never overwrite here: `overwrite` was meant for the requested
+                # name, not for a file that has the old one.
+                self._move_into_folder(formatted_source, dest_parent, False)
                 return self.rename_file(f"{dest_parent}/{src_name}", new_name)
 
             self.rename_file(formatted_source, new_name)
