@@ -447,7 +447,7 @@ MCP_FILESTATION_WRITE_PATHS=/volume1/media,/volume1/backups
 
 It applies to `create_directory`, `create_file`, `upload_file`, `copy_file`, `move_file`, `rename_file` and `delete`; with file copies only the destination is checked, while a move checks both ends because removing the source is a write too. A structurally valid path outside the list fails with `path_outside_roots` before any NAS call. Roots are canonicalized at startup and a malformed entry aborts startup rather than silently widening access; leaving the setting empty keeps today's behaviour. Independently of the list, a write whose target is a share, volume or filesystem root is always refused.
 
-Writes under `/homes`, which holds everyone's private folders, are refused unless the list names one home folder, for example `MCP_FILESTATION_WRITE_PATHS=/homes/alice`. That is meant for an account without administrator rights that only has access to this folder. `/homes` alone opens nothing, the home folder itself cannot be renamed or replaced, and `delete` under `/homes` is always refused.
+Writes under `/homes`, which holds everyone's private folders, are refused unless the list names one home folder, for example `MCP_FILESTATION_WRITE_PATHS=/homes/alice`. That is meant for an account without administrator rights that only has access to this folder. `/homes` alone opens nothing, the home folder itself cannot be renamed or replaced, and `delete` under `/homes` is always refused. Files there can still be lost: `overwrite=true` replaces them, and a client may move them to another listed folder and delete them there.
 
 ### Least privilege: tool profiles
 
