@@ -544,7 +544,10 @@ larger, set `MCP_UPLOAD_DIR` to an absolute directory the server can read, and
 
 It never replaces a file: an existing destination is an error, and there is no overwrite
 option. It checks the byte count on the NAS afterwards and never deletes the source. If an
-upload fails that check, the bad file stays on the NAS for you to inspect. Symlinks and
+upload fails that check, the bad file stays on the NAS for you to inspect. An upload stops
+if the source changes meanwhile, but a paused download looks like a finished file, so only
+put complete files there. File names with double quotes, backslashes or control characters
+are refused. There is no limit on the total size: use a DSM quota if that matters. Symlinks and
 `..` are refused in `source`, so whoever fills the directory cannot make the server upload
 its own files, such as `settings.json`. Hard links cannot be told apart from ordinary
 files, so keep the directory on its own mount, as above, or make sure whoever fills it

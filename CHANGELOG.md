@@ -9,6 +9,10 @@
   overwrite option: an existing destination is an error. Symlinks in the source path are refused,
   the byte count is verified on the NAS, and the source is left in place.
 
+### Fixed
+- File Station request errors no longer contain the DSM session id.
+- A tool call cancelled by the client now leaves a `cancelled` audit record.
+
 ### Changed
 - **The usage skill is replaced by an Agent usage section in the README** — `skills/synology-nas/`
   is removed. Its tool-selection, targeting/auth, path, destructive-confirmation and Container

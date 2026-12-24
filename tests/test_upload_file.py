@@ -7,10 +7,11 @@ import os
 import threading
 from email.parser import BytesParser
 from email.policy import HTTP
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 import mcp_server
 from config import SynologyConfig
@@ -33,6 +34,9 @@ class FakeDsm:
         self.upload_error = None
         self.stored_size = None
         self.redirect = False
+        self.status = 200
+        self.failing_gets = 0
+        self.on_upload = lambda: None
         dsm = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -41,7 +45,7 @@ class FakeDsm:
 
             def reply(self, payload):
                 raw = json.dumps(payload).encode()
-                self.send_response(200)
+                self.send_response(dsm.status if self.command == "POST" else 200)
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
@@ -49,6 +53,10 @@ class FakeDsm:
             def do_GET(self):
                 from urllib.parse import parse_qs, urlsplit
 
+                if dsm.failing_gets and (dsm.uploads or dsm.failing_gets < 0):
+                    dsm.failing_gets -= 1
+                    self.send_error(500)
+                    return
                 path = parse_qs(urlsplit(self.path).query)["path"][0]
                 if path in dsm.files:
                     entry = {"path": path, "name": path.rsplit("/", 1)[1], "isdir": False,
@@ -58,7 +66,10 @@ class FakeDsm:
                 self.reply({"success": True, "data": {"files": [entry]}})
 
             def do_POST(self):
-                body = self.rfile.read(int(self.headers["Content-Length"]))
+                length = int(self.headers["Content-Length"])
+                body = self.rfile.read(length)
+                if len(body) < length:
+                    return  # like DSM, which stores nothing of an aborted request
                 message = BytesParser(policy=HTTP).parsebytes(
                     b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body
                 )
@@ -68,6 +79,7 @@ class FakeDsm:
                     for p in message.iter_parts()
                 ]
                 dsm.uploads.append((self.path, dict(self.headers), parts))
+                dsm.on_upload()
                 if dsm.redirect:
                     self.send_response(307)
                     self.send_header("Location", "/elsewhere")
@@ -82,9 +94,9 @@ class FakeDsm:
                 dsm.files[f"{fields['path'].decode()}/{parts[-1][1]}"] = size
                 self.reply({"success": True, "data": {}})
 
-        self.http = HTTPServer(("127.0.0.1", 0), Handler)
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.http.server_port}"
-        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        threading.Thread(target=self.http.serve_forever, args=(0.01,), daemon=True).start()
 
 
 @pytest.fixture
@@ -199,35 +211,104 @@ class TestUpload:
         reads = []
         source = SimpleNamespace(read=lambda n: reads.append(n) or b"x" * n)
         size = 5 * 1024**3
-        body = _MultipartUpload({}, "big", source, size)
+        body = _MultipartUpload({}, "big", source, size, lambda: None)
         assert len(body) > size
         body.read(16384)  # the part header
         assert len(body.read(16384)) == 16384
         assert reads == [16384]
 
     def test_a_source_that_shrinks_is_an_error(self):
-        body = _MultipartUpload({}, "f", SimpleNamespace(read=lambda n: b""), 10)
+        body = _MultipartUpload({}, "f", SimpleNamespace(read=lambda n: b""), 10, lambda: None)
         body.read(16384)
         with pytest.raises(ValueError, match="shrank"):
             body.read(16384)
 
+    def test_nothing_is_checked_once_the_body_is_complete(self):
+        checks = []
+        body = _MultipartUpload({}, "f", io.BytesIO(b"x"), 1, lambda: checks.append(1))
+        while not body.sent:
+            assert body.read(16384)
+        count = len(checks)
+        assert body.read(16384) == b""
+        assert len(checks) == count
 
-    def test_a_source_that_grows_is_an_error(self):
-        source = io.BytesIO(b"x" * 11)
-        body = _MultipartUpload({}, "f", source, 10)
-        body.read(16384)
-        assert body.read(16384) == b"x" * 10
-        with pytest.raises(ValueError, match="grew"):
-            body.read(16384)
-
-    def test_growth_is_reported_as_such_not_as_a_connection_error(self, dsm, tmp_path):
-        (tmp_path / "f").write_bytes(b"x")
+    @pytest.mark.parametrize("same_size", [True, False])
+    def test_a_source_changed_while_sending_is_not_stored(self, dsm, tmp_path, same_size):
+        (tmp_path / "f").write_bytes(b"\0" * 10)
         with open(tmp_path / "f", "rb") as source:
-            grown = SimpleNamespace(fileno=source.fileno, read=io.BytesIO(b"xyz").read)
-            with pytest.raises(ValueError, match="grew"):
-                SynologyFileStation(dsm.url, "SID").upload_file(grown, "/videos/a.mp4")
+            def read(amount):
+                data = source.read(amount)
+                (tmp_path / "f").write_bytes(b"y" * (10 if same_size else 20))
+                os.utime(tmp_path / "f", ns=(1, 1))
+                return data
 
-    def test_a_connection_error_does_not_leak_the_session_id(self, monkeypatch, tmp_path):
+            changing = SimpleNamespace(fileno=source.fileno, read=read)
+            with pytest.raises(ValueError, match="changed during the upload"):
+                SynologyFileStation(dsm.url, "SID").upload_file(changing, "/videos/a.mp4")
+        assert dsm.files == {}
+
+    def test_a_source_changed_while_dsm_answers_is_an_error(self, dsm, tmp_path):
+        (tmp_path / "f").write_bytes(b"x")
+        dsm.on_upload = lambda: (tmp_path / "f").write_bytes(b"longer")
+        with pytest.raises(ValueError, match="left on the NAS"):
+            upload(dsm, tmp_path / "f", "/videos/a.mp4")
+
+    @pytest.mark.parametrize("name", ['12" mix.flac', "a\\b", "a\nb", "a\x7f"])
+    def test_names_a_header_cannot_carry_are_refused_before_sending(self, dsm, tmp_path, name):
+        (tmp_path / "f").write_bytes(b"x")
+        with pytest.raises(ValueError, match="file name"):
+            upload(dsm, tmp_path / "f", f"/videos/{name}")
+        assert dsm.uploads == []
+
+    def test_any_2xx_is_a_success(self, dsm, tmp_path):
+        dsm.status = 201
+        (tmp_path / "f").write_bytes(b"x")
+        assert upload(dsm, tmp_path / "f", "/videos/a.mp4")["success"]
+
+    def test_a_pause_while_sending_gets_the_long_timeout(self, dsm, tmp_path, monkeypatch):
+        seen = []
+        real = requests.post
+        monkeypatch.setattr(requests, "post", lambda *a, **k: seen.append(k["timeout"]) or real(*a, **k))
+        (tmp_path / "f").write_bytes(b"x")
+        upload(dsm, tmp_path / "f", "/videos/a.mp4")
+        assert seen == [(600, 600)]
+
+    def test_verification_is_retried(self, dsm, tmp_path, monkeypatch):
+        monkeypatch.setattr(SynologyFileStation, "UPLOAD_VERIFY_DELAYS", (0, 0))
+        dsm.failing_gets = 2
+        (tmp_path / "f").write_bytes(b"x")
+        assert upload(dsm, tmp_path / "f", "/videos/a.mp4")["success"]
+
+    def test_failed_verification_says_so_without_the_session_id(self, dsm, tmp_path, monkeypatch):
+        monkeypatch.setattr(SynologyFileStation, "UPLOAD_VERIFY_DELAYS", (0,))
+        dsm.failing_gets = 9
+        (tmp_path / "f").write_bytes(b"x")
+        with pytest.raises(IOError, match="accepted the upload.*check it before") as caught:
+            upload(dsm, tmp_path / "f", "/videos/a.mp4")
+        assert "_sid=***" in str(caught.value)
+
+    def test_no_answer_after_sending_warns_the_file_may_exist(self, dsm, tmp_path, monkeypatch):
+        monkeypatch.setattr(SynologyFileStation, "UPLOAD_TIMEOUT", 0.3)
+        release = threading.Event()
+        dsm.on_upload = lambda: release.wait(5)
+        (tmp_path / "f").write_bytes(b"x")
+        with pytest.raises(IOError, match="ReadTimeout; .* may be on the NAS"):
+            upload(dsm, tmp_path / "f", "/videos/a.mp4")
+        release.set()
+
+    @pytest.mark.parametrize("failing_get", [False, True])
+    def test_the_first_check_does_not_leak_the_session_id(self, dsm, tmp_path, failing_get):
+        dsm.failing_gets = -1
+        url = dsm.url if failing_get else "http://127.0.0.1:1"
+        (tmp_path / "f").write_bytes(b"x")
+        with open(tmp_path / "f", "rb") as source, pytest.raises(
+            requests.HTTPError if failing_get else requests.ConnectionError
+        ) as caught:
+            SynologyFileStation(url, "SECRET-SID").upload_file(source, "/videos/a.mp4")
+        assert "SECRET-SID" not in str(caught.value)
+        assert "_sid=***" in str(caught.value)
+
+    def test_the_upload_itself_does_not_leak_the_session_id(self, monkeypatch, tmp_path):
         (tmp_path / "f").write_bytes(b"x")
         monkeypatch.setattr(SynologyFileStation, "_path_exists", lambda self, path: False)
         client = SynologyFileStation("http://127.0.0.1:1", "SECRET-SID")
@@ -277,3 +358,96 @@ class TestServer:
             )
         assert caught.value.payload["error"]["code"] == "path_outside_roots"
         assert dsm.uploads == []
+
+    @needs_openat
+    def test_a_cancelled_upload_stops_and_is_audited(self, monkeypatch, dsm, root):
+        """Until its thread has stopped, a retry to the same path is refused."""
+        monkeypatch.setattr(mcp_server.config, "upload_dir", str(root))
+        started, release = threading.Event(), threading.Event()
+        seen = []
+
+        def slow_upload(source, path, cancelled):
+            started.set()
+            release.wait(5)
+            seen.append(cancelled())
+            return {}
+
+        server = self._server(monkeypatch, dsm, root)
+        monkeypatch.setattr(
+            server, "_get_filestation", lambda url: SimpleNamespace(upload_file=slow_upload)
+        )
+        outcomes = []
+        monkeypatch.setattr(
+            server, "_record_audit", lambda name, args, outcome, *a, **k: outcomes.append(outcome)
+        )
+        call = {"source": "show/a.mp4", "path": "/videos/a.mp4"}
+
+        async def scenario():
+            task = asyncio.create_task(server._dispatch_tool("upload_file", call))
+            await asyncio.to_thread(started.wait, 5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            with pytest.raises(ValueError, match="already running"):
+                await server._dispatch_tool("upload_file", call)
+            release.set()
+            while server._uploads:
+                await asyncio.sleep(0.01)
+
+        asyncio.run(asyncio.wait_for(scenario(), 10))
+        assert seen == [True]
+        assert outcomes == ["cancelled", "error"]
+
+    def test_a_cancelled_client_sends_nothing(self, dsm, tmp_path):
+        (tmp_path / "f").write_bytes(b"x")
+        with open(tmp_path / "f", "rb") as source, pytest.raises(ValueError, match="cancelled"):
+            SynologyFileStation(dsm.url, "SID").upload_file(source, "/videos/a.mp4", lambda: True)
+        assert dsm.files == {}
+
+
+@pytest.mark.asyncio
+async def test_an_upload_does_not_hold_up_other_xiaozhi_messages(monkeypatch):
+    import multiclient_bridge as mod
+
+    bridge = mod.MCPBridge("wss://endpoint.test/mcp/", "tok")
+    sent, release = [], asyncio.Event()
+
+    async def handle(message, client_type):
+        if "upload_file" in message:
+            await release.wait()
+        return message
+
+    upload_call = json.dumps({"method": "tools/call", "params": {"name": "upload_file"}})
+    ping = json.dumps({"method": "ping"})
+
+    class Connection:
+        def __init__(self):
+            self.messages = iter([upload_call, ping])
+
+        async def ping(self):
+            return asyncio.sleep(0)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            for message in self.messages:
+                return message
+            release.set()
+            await asyncio.gather(*bridge._upload_tasks)
+            bridge.shutdown_event.set()
+            raise StopAsyncIteration
+
+        async def send(self, response):
+            sent.append(response)
+
+        async def close(self, code=None, reason=None):
+            pass
+
+    async def connect(url, **kwargs):
+        return Connection()
+
+    monkeypatch.setattr(bridge, "_handle_message", handle)
+    monkeypatch.setattr(mod.websockets, "connect", connect)
+    await asyncio.wait_for(bridge._xiaozhi_client(), timeout=5)
+    assert sent == [ping, upload_call]

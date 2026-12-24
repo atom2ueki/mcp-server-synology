@@ -281,7 +281,8 @@ TOOLS = (
         description="Upload one file of any size from the server's upload directory "
         "(MCP_UPLOAD_DIR) to the Synology NAS. The bytes go straight from the server "
         "to the NAS, not through the model. Never replaces an existing file, verifies "
-        "the byte count, and leaves the source in place",
+        "the byte count, and leaves the source in place. The source must be complete: "
+        "do not upload a file that is still being downloaded or written",
         schema={
             "type": "object",
             "properties": {
