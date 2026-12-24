@@ -63,6 +63,9 @@ class ApiKeyStore:
         self._always_require = always_require
         self._lock = threading.Lock()
         self._stamp: Optional[tuple[int, ...]] = None
+        #: The file was there once, read or written by this process. If it is
+        #: gone later, it was lost, and nobody may be let in without a key.
+        self._existed = False
         self._clients: dict[str, Client] = {}
         self._required = False
 
@@ -82,7 +85,7 @@ class ApiKeyStore:
                 info.st_uid,
             )
         except FileNotFoundError:
-            if self._stamp is not None:
+            if self._existed:
                 # Keys were in force a moment ago. A vanished file must not
                 # quietly turn the server back into an open one.
                 raise StoreError(
@@ -115,6 +118,7 @@ class ApiKeyStore:
         except (KeyError, TypeError, ValueError) as exc:
             raise StoreError(f"{self._store.path} is malformed: {exc}") from exc
         self._clients, self._required, self._stamp = clients, required, stamp
+        self._existed = True
 
     @property
     def required(self) -> bool:
@@ -139,12 +143,14 @@ class ApiKeyStore:
 
     def _update(self, change: Callable[[dict[str, Any]], Any]) -> Any:
         def checked(data: dict[str, Any]) -> Any:
-            if self._stamp is not None and not self._store.path.exists():
+            if self._existed and not self._store.path.exists():
                 # Writing would replace a lost file by one that requires no key.
                 raise StoreError(f"{self._store.path} disappeared while the server was running")
             return change(data)
 
-        return self._store.update(checked)
+        result = self._store.update(checked)
+        self._existed = True
+        return result
 
     def create(self, name: str, *, profile: str = "full", nas: Optional[list[str]] = None) -> str:
         """Store a new key and return it. It cannot be shown again."""

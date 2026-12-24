@@ -141,7 +141,7 @@ class NasStore:
             "verify_ssl": verify_ssl,
             "note": note,
         }
-        if write_paths:
+        if write_paths is not None:  # an empty list overrides the global limit
             entry["filestation_write_paths"] = list(normalize_roots(write_paths))
         return entry
 

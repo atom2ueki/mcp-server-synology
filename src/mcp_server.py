@@ -624,8 +624,14 @@ class SynologyMCPServer:
             "nas_name" in (tool.input_schema or {}).get("properties", {})
             and not arguments.get("nas_name")
             and not arguments.get("base_url")
-            and max(len(self._configured_nas_names()), len(self.sessions)) > 1
+            and len(self._configured_urls().union(self.sessions)) > 1
         )
+
+    def _configured_urls(self) -> set[str]:
+        return {
+            str(config.get_synology_config(name)["base_url"]).rstrip("/")
+            for name in self._configured_nas_names()
+        }
 
     def connect_nas(self, name: str) -> None:
         """Log in to a configured NAS now. Blocking; raises when DSM refuses."""
@@ -1266,10 +1272,23 @@ class SynologyMCPServer:
         try:
             # In a thread: many handlers resolve the NAS on the event loop, where
             # a login to an unreachable one would stop every other request.
+            resolved: Optional[str]
             if self._needs_login(tool, arguments):
                 resolved = await asyncio.to_thread(self._get_base_url, arguments)
                 if risk is Risk.DESTRUCTIVE and resolved != target:
                     raise self._confirmation_error(name, "NAS resolution changed after approval; retry with an explicit target.")
+            else:
+                resolved = self._default_url()
+            if (
+                resolved
+                and name not in self._SESSION_TOOLS
+                and "nas_name" in (tool.input_schema or {}).get("properties", {})
+                and not execution_arguments.get("nas_name")
+                and not execution_arguments.get("base_url")
+            ):
+                # The handler must not choose again: the portal may remove this
+                # NAS meanwhile, and the next one would answer in its place.
+                execution_arguments = {**execution_arguments, "base_url": resolved}
             result = await handler(execution_arguments)
         except asyncio.CancelledError:
             # Work already handed to a thread or to DSM may still take effect.

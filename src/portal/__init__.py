@@ -514,7 +514,7 @@ class Portal:
             password=old["password"],
             verify_ssl=bool(old["verify_ssl"]),
             device_id=getattr(live, "current_device_id", None) or old.get("device_id"),
-            write_paths=list(roots) if roots else None,
+            write_paths=None if roots is None else list(roots),
             note=old.get("note", ""),
         )
         if from_env:

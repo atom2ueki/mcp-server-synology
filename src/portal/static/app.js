@@ -463,15 +463,17 @@ async function load() {
 }
 
 async function start() {
-  visit += 1;
+  const mine = ++visit;
   data = null;
   document.querySelectorAll("dialog").forEach((box) => box.close());
   try {
     const state = await api("GET", "state");
+    if (mine !== visit) return;
     if (state.setup) setupPage();
     else if (!state.user) loginPage();
     else await load();
   } catch (failure) {
+    if (mine !== visit) return;
     gate("Something is wrong", failure.message, el("button", { onclick: start }, "Try again"));
   }
 }

@@ -17,7 +17,7 @@ import admin_cli  # noqa: E402
 import mcp_server  # noqa: E402
 import nas_accounts  # noqa: E402
 import portal.accounts as accounts  # noqa: E402
-from api_keys import ApiKeyMiddleware  # noqa: E402
+from api_keys import ApiKeyMiddleware, ApiKeyStore  # noqa: E402
 from nas_store import NasStore  # noqa: E402
 from portal import COOKIE, Portal  # noqa: E402
 from secure_store import StoreError  # noqa: E402
@@ -668,6 +668,27 @@ def test_forgotten_auth_never_logs_in_again(monkeypatch):
     assert auth.relogin("old") is False
 
 
+def test_removal_during_a_first_login_wins(monkeypatch):
+    from auth import synology_auth
+
+    auth = synology_auth.SynologyAuth("http://gone.lan")
+    ended = []
+
+    class Answer:
+        status_code = 200
+
+        def raise_for_status(self):
+            auth.forget()  # the portal removes the NAS while DSM answers
+
+        def json(self):
+            return {"success": True, "data": {"sid": "late"}}
+
+    monkeypatch.setattr(synology_auth.requests, "post", lambda *a, **k: Answer())
+    monkeypatch.setattr(auth, "logout", lambda sid, kind=None: ended.append(sid))
+    assert auth.login("mcp", "x")["success"] is False
+    assert ended == ["late"] and auth._credentials is None
+
+
 def test_removal_during_a_renewal_wins(monkeypatch):
     from auth import synology_auth
 
@@ -813,6 +834,61 @@ class TestRaces:
         assert site.call("POST", "nas/import", body).status_code == 500
         assert site.http.post("/mcp").status_code in (401, 503)
         assert site.reached_mcp == [] and site.config.nas_store.entries() == {}
+
+
+def test_a_key_file_lost_before_it_was_ever_read(tmp_path):
+    keys = ApiKeyStore(tmp_path / "api_keys.json")
+    keys.create("x", profile="full", nas=None)
+    keys.set_required(True)
+    (tmp_path / "api_keys.json").unlink()
+    with pytest.raises(StoreError, match="disappeared"):
+        assert keys.required
+    with pytest.raises(StoreError, match="disappeared"):
+        keys.create("y", profile="full", nas=None)
+
+
+def test_a_read_stays_on_the_nas_it_was_resolved_to(site, monkeypatch):
+    """The first NAS is removed between the login for a call and its handler."""
+    server, seen = site.server, []
+    for nas in (HOME, TestReview.OFFICE):
+        site.ok("POST", "nas", nas)
+    tool, _ = server._tool_registry["list_shares"]
+
+    async def handler(arguments):
+        seen.append(server._get_base_url(arguments))
+        return [types.TextContent(type="text", text="done")]
+
+    server._tool_registry["list_shares"] = (tool, handler)
+    server.sessions.pop(HOME["url"])
+    real = server._get_base_url
+
+    def removed_after(arguments, **kwargs):
+        url = real(arguments, **kwargs)
+        if not arguments.get("base_url"):
+            server.disconnect_nas("home")
+        return url
+
+    monkeypatch.setattr(server, "_get_base_url", removed_after)
+    asyncio.run(server._dispatch_tool("list_shares", {}))
+    assert seen == [HOME["url"]]
+
+
+def test_a_session_outside_the_configuration_counts_as_another_nas(site):
+    site.ok("POST", "nas", HOME)
+    tool, _ = site.server._tool_registry["create_directory"]
+    assert not site.server._nas_is_ambiguous(tool, {})
+    site.server.sessions["http://other.lan:5000"] = "sid"
+    assert site.server._nas_is_ambiguous(tool, {})
+
+
+def test_import_keeps_an_empty_write_limit(site, monkeypatch):
+    monkeypatch.setattr(site.config, "file_station_write_paths", ("/media",), raising=False)
+    site.config.nas_configs["attic"] = {
+        "base_url": "http://attic.lan", "username": "mcp", "password": "secret-pw",
+        "verify_ssl": True, "filestation_write_paths": (),
+    }  # fmt: skip
+    site.ok("POST", "nas/import", {"name": "attic"})
+    assert site.config.file_station_write_paths_for("http://attic.lan") == ()
 
 
 def test_manual_mode_keeps_the_oldest_session(site, monkeypatch):

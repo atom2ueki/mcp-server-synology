@@ -368,8 +368,8 @@ Manage NAS units and API keys in the browser. The portal is part of the HTTP ser
    ```
 
    Without Docker: `python main.py portal setup-code`. There is one account. Once it exists, nobody can register another.
-3. Add each NAS with [a DSM account made only for this server](#️-configuration-options).
-4. Create an API key for each client, add it there, then choose **Require keys**.
+3. Create an API key for each client, add it there, then choose **Require keys**. Until then, whoever reaches the port can use every NAS you add.
+4. Add each NAS with [a DSM account made only for this server](#️-configuration-options).
 
 A NAS that comes from `.env` or `settings.json` is listed too. **Import** stores it encrypted; delete the password from the file afterwards.
 

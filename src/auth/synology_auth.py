@@ -218,25 +218,35 @@ class SynologyAuth:
                 result = response.json()
 
                 if result.get("success"):
-                    # Store session info for automatic logout
-                    self.current_session_id = result["data"]["sid"]
-                    self.current_session_type = session_type
-                    self.current_syno_token = result["data"].get("synotoken")
-                    # Cache the trusted-device token for relogin(). DSM only
-                    # returns `did` when the request includes
-                    # `enable_device_token=yes` (the first-time-OTP path); on
-                    # the returning-device path we send `device_id` but DSM
-                    # doesn't echo it back, so fall back to the input value.
-                    # Without this, relogin() would lose the device token
-                    # after the first successful login on the steady-state
-                    # configuration and silently fall through to plain
-                    # password auth — which DSM rejects for 2FA accounts.
-                    did = result["data"].get("did") or device_id
-                    if did:
-                        self.current_device_id = did
-                        self._cached_device_id = did
-                    # Cache credentials so relogin() can recover from session expiry.
-                    self._credentials = (username, password)
+                    with self._state_lock:
+                        forgotten = self._forgotten
+                        if not forgotten:
+                            # Store session info for automatic logout
+                            self.current_session_id = result["data"]["sid"]
+                            self.current_session_type = session_type
+                            self.current_syno_token = result["data"].get("synotoken")
+                            # Cache the trusted-device token for relogin(). DSM only
+                            # returns `did` when the request includes
+                            # `enable_device_token=yes` (the first-time-OTP path); on
+                            # the returning-device path we send `device_id` but DSM
+                            # doesn't echo it back, so fall back to the input value.
+                            # Without this, relogin() would lose the device token
+                            # after the first successful login on the steady-state
+                            # configuration and silently fall through to plain
+                            # password auth — which DSM rejects for 2FA accounts.
+                            did = result["data"].get("did") or device_id
+                            if did:
+                                self.current_device_id = did
+                                self._cached_device_id = did
+                            # Cache credentials so relogin() can recover from session expiry.
+                            self._credentials = (username, password)
+                    if forgotten:
+                        # Removed in the portal while DSM answered.
+                        self.logout(result["data"]["sid"], session_type)
+                        return {
+                            "success": False,
+                            "error": {"code": "removed", "message": "The account was just removed"},
+                        }
                     return result
                 else:
                     error_code = result.get("error", {}).get("code", "unknown")
