@@ -107,14 +107,11 @@ ADDITIVE = {
     "synology_container_network_create",
     "synology_create_share",
     "synology_reverse_proxy_create",
-    "synology_create_user",
-    "synology_add_user_to_group",
     "synology_dsm_update_download",
-    "synology_autoblock_allow_add",
 }
 
 # Deletes, overwrites, renames or replaces existing data or config, interrupts a
-# running service, or takes away access.
+# running service, or changes who has access.
 DESTRUCTIVE = {
     "rename_file",
     "move_file",
@@ -145,6 +142,9 @@ DESTRUCTIVE = {
     "synology_reverse_proxy_delete",
     "synology_set_user",
     "synology_delete_user",
+    "synology_create_user",
+    "synology_add_user_to_group",  # may grant administrator rights
+    "synology_autoblock_allow_add",  # exempts an address from brute-force blocking
     "synology_remove_user_from_group",
     "synology_set_user_permissions",
     "synology_terminal_set",

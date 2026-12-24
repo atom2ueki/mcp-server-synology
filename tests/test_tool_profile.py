@@ -60,6 +60,15 @@ class TestProfiles:
         assert "create_directory" in names
         assert "list_directory" in names
 
+    def test_no_destructive_cannot_grant_access(self, monkeypatch):
+        names = set(server_for("no_destructive", monkeypatch)._tool_registry)
+        assert not names & {
+            "synology_create_user",
+            "synology_add_user_to_group",
+            "synology_set_user_permissions",
+            "synology_autoblock_allow_add",
+        }
+
     def test_profiles_are_nested(self, monkeypatch):
         full = set(server_for("full", monkeypatch)._tool_registry)
         no_dest = set(server_for("no_destructive", monkeypatch)._tool_registry)

@@ -136,7 +136,7 @@ TOOLS = (
         },
         handler="_handle_allow_list",
         handler_kwargs={"method_name": "add_allow_list"},
-        annotations=ADDITIVE,
+        annotations=DESTRUCTIVE,
     ),
     ToolSpec(
         name="synology_autoblock_allow_remove",
