@@ -355,14 +355,18 @@ class SynologyTaskScheduler:
             return written
 
         action = "updated" if row else "created"
+        # What was saved, for the failures below that have no `after` to show.
+        saved = {"action": action, "task": name, "before": before}
+        if written.get("id") is not None:
+            saved["id"] = written["id"]
         # By kind as well as name: a triggered write returns no id, and a
         # scheduled task may share the name.
         after = self._find(name, written.get("id"), want_type)
         if after.get("success") and after["data"] is None:
-            return {"success": False, "action": action, "error": {"code": "read_back_missing", "message": "DSM accepted the write but the task is not listed"}, "before": before}
+            return {"success": False, "error": {"code": "read_back_missing", "message": "DSM accepted the write but the task is not listed"}, **saved}
         described = self._describe(after["data"]) if after.get("success") else after
         if not described.get("success"):
-            return {**self._unverified(described), "action": action, "before": before}
+            return {**self._unverified(described), **saved}
         after_task = described["data"]
         mismatch = [k for k, v in (("script", script), ("enabled", enable), ("owner", owner)) if after_task.get(k) != v]
         result = {"success": not mismatch, "action": action, "before": before, "after": after_task}

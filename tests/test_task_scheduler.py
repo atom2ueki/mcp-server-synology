@@ -316,6 +316,7 @@ class TestSetTriggered:
         assert out["success"] is False and out["action"] == "updated"
         assert out["error"]["code"] == "read_back_failed" and out["error"]["cause"]["code"] == 117
         assert out["before"]["script"] == HDD_DB["operation"]
+        assert out["task"] == "Synology_HDD_db" and "id" not in out  # DSM returns no id for these
 
     def test_unknown_owner_is_refused(self):
         fake = FakeTaskDSM()
@@ -363,6 +364,17 @@ class TestSetScheduled:
         assert (s["date_type"], s["repeat_date"], s["week_day"], s["hour"], s["minute"], s["last_work_hour"]) == (0, 1002, "1,3", 3, 15, 3)
         assert s["repeat_hour_store_config"] == [] and s["repeat_min_store_config"] == []
         assert out["after"]["kind"] == "scheduled" and out["after"]["id"] == 1001
+
+    @pytest.mark.parametrize("listed, code", [(False, "read_back_missing"), (True, "read_back_failed")])
+    def test_created_task_is_identified_when_it_cannot_be_read_back(self, monkeypatch, listed, code):
+        fake = FakeTaskDSM()
+        if listed:
+            fake.fail[("SYNO.Core.TaskScheduler", "get")] = 1  # the template read
+        else:
+            monkeypatch.setattr(fake, "grid", lambda: [])
+        out = run(fake, lambda t: t.set_script_task("nightly", "id", "schedule", schedule={"hour": 3}))
+        assert out["success"] is False and out["error"]["code"] == code
+        assert (out["action"], out["task"], out["id"], out["before"]) == ("created", "nightly", 1001, None)
 
     def test_once_needs_a_date(self):
         fake = FakeTaskDSM()
