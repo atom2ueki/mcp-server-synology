@@ -282,21 +282,26 @@ class TestSetTriggered:
         assert not [c for c in fake.calls if c[0][1] in ("create", "set")]
 
     @pytest.mark.parametrize("status", [302, 307, 308])
-    def test_password_confirmation_refuses_a_redirect(self, status):
+    @pytest.mark.parametrize("redirected, step, kwargs", [
+        ("SYNO.Core.User.PasswordConfirm", "confirm password", {"trigger": "bootup"}),
+        ("SYNO.Core.EventScheduler.Root", "save triggered task", {"trigger": "bootup"}),
+        ("SYNO.Core.TaskScheduler.Root", "save scheduled task", {"trigger": "schedule", "schedule": {"hour": 3}}),
+    ])
+    def test_a_redirected_post_is_refused(self, status, redirected, step, kwargs):
         fake = FakeTaskDSM()
-        seen = []
+        followed = []
 
-        def post(url, data=None, **kwargs):
-            seen.append((data["api"], kwargs.get("allow_redirects")))
-            response = fake(url, data=data, **kwargs)
-            if data["api"] == "SYNO.Core.User.PasswordConfirm":
+        def post(url, data=None, **options):
+            followed.append(options.get("allow_redirects"))
+            response = fake(url, data=data, **options)
+            if data["api"] == redirected:
                 response.status_code = status
             return response
 
         with patch("utils.synology_api.requests.get", side_effect=fake), patch("utils.synology_api.requests.post", side_effect=post):
-            out = tasks().set_script_task("x", "id", "bootup")
-        assert out["step"] == "confirm password" and out["error"]["code"] == "unexpected_redirect"
-        assert seen == [("SYNO.Core.User.PasswordConfirm", False)]
+            out = tasks().set_script_task("x", "id", **kwargs)
+        assert out["step"] == step and out["error"]["code"] == "unexpected_redirect"
+        assert followed and not any(followed)
 
     def test_read_back_picks_the_updated_task_when_a_scheduled_one_shares_its_name(self):
         fake = FakeTaskDSM(events=[HDD_DB], scheduled=[{**SCHEDULED, "name": "Synology_HDD_db"}])
