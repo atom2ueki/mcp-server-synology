@@ -20,6 +20,31 @@ from secure_store import StoreError
 # Setup logger
 logger = logging.getLogger("synology-mcp")
 
+
+def _env_path(name: str) -> Optional[Path]:
+    """An absolute path from the environment, or None when unset.
+
+    A relative one would resolve against whatever directory each process starts
+    in, so the server and the command line could use different files.
+    """
+    value = os.getenv(name, "").strip()
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise ValueError(f"{name} must be an absolute path: {value}")
+    return path
+
+
+def _env_switch(name: str) -> bool:
+    """A security switch: an unclear value stops startup instead of meaning off."""
+    value = os.getenv(name, "").strip().lower()
+    if value in {"true", "1", "yes", "on"}:
+        return True
+    if value in {"", "false", "0", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be true or false, not {value!r}")
+
 # XDG Base Directory Specification: ~/.config/synology-mcp/
 XDG_CONFIG_HOME: Path = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
 CONFIG_DIR = XDG_CONFIG_HOME / "synology-mcp"
@@ -75,11 +100,10 @@ class SynologyConfig:
 
         # API keys and stored NAS accounts, written by the server itself. Kept
         # apart from settings.json, which Docker mounts read-only.
-        self.data_dir = Path(os.getenv("MCP_DATA_DIR", "").strip() or SETTINGS_FILE.parent)
-        master_key_file = os.getenv("MCP_MASTER_KEY_FILE", "").strip()
-        self.master_key_file = Path(master_key_file) if master_key_file else None
+        self.data_dir = _env_path("MCP_DATA_DIR") or SETTINGS_FILE.parent
+        self.master_key_file = _env_path("MCP_MASTER_KEY_FILE")
         # Refuse HTTP requests without an API key even if the key file is gone.
-        self.require_api_key = os.getenv("MCP_REQUIRE_API_KEY", "false").lower() == "true"
+        self.require_api_key = _env_switch("MCP_REQUIRE_API_KEY")
 
         # Legacy single-NAS env vars (still supported as fallback)
         self.synology_url = os.getenv("SYNOLOGY_URL")
@@ -638,6 +662,7 @@ class SynologyConfig:
             names = list(self.nas_store.entries())
         except StoreError as e:
             logger.error(f"Stored NAS units are unavailable: {e}")
+            self._ignore_env_nas()
             return
         for name in names:
             if name in self.nas_configs:
@@ -650,6 +675,13 @@ class SynologyConfig:
                 # would be a different account from the one asked for.
                 self.nas_configs.pop(name, None)
                 logger.error(f"Skipping stored NAS '{name}': {e}")
+        if names:
+            self._ignore_env_nas()
+
+    def _ignore_env_nas(self) -> None:
+        """Never fall back to SYNOLOGY_URL because a stored NAS failed to load:
+        calls meant for one NAS would then change another."""
+        self.synology_url = self.synology_username = self.synology_password = None
 
     # ------------------------------------------------------------------
     # Public helpers

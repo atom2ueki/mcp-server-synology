@@ -352,10 +352,10 @@ class SynologyMCPServer:
             raise PermissionError("request was not authenticated") from None
 
     def _client_may_use(self, client: Client, tool: types.Tool) -> bool:
-        # synology_login takes any address and account, and logout ends a session
-        # other clients share, so a key limited to some NAS units gets neither.
-        if client.nas is not None and tool.name in self._SESSION_TOOLS:
-            return False
+        # Sessions are shared by every client: login can swap the account the
+        # others run under and logout cuts them off, so a limited key gets neither.
+        if tool.name in self._SESSION_TOOLS:
+            return client.nas is None and client.profile == "full"
         return self._profile_allows(client.profile, tool.name, tool.annotations)
 
     def _limit_to_client_nas(self, client: Client, tool: types.Tool, arguments: dict) -> dict:
@@ -366,10 +366,17 @@ class SynologyMCPServer:
         """
         if client.nas is None or "nas_name" not in (tool.input_schema or {}).get("properties", {}):
             return arguments
-        urls = {
+        configured = {
             name: str(config.get_synology_config(name)["base_url"]).rstrip("/")
             for name in self._configured_nas_names()
-            if name in client.nas
+        }
+        # Sessions are per address. If a name outside the limit shares one, the
+        # call could run under that other account, so the address is off limits.
+        others = {url.lower() for name, url in configured.items() if name not in client.nas}
+        urls = {
+            name: url
+            for name, url in configured.items()
+            if name in client.nas and url.lower() not in others
         }
         name = arguments.get("nas_name")
         base_url = arguments.get("base_url")
@@ -379,7 +386,9 @@ class SynologyMCPServer:
         elif not name and len(urls) == 1:
             name = next(iter(urls))
         if name not in urls:
-            allowed = ", ".join(sorted(urls)) or "none that is configured"
+            allowed = ", ".join(sorted(urls)) or (
+                "none (not configured, or another entry uses the same address)"
+            )
             raise tool_failure(
                 "nas_not_allowed",
                 f"This API key may only use these NAS units: {allowed}. "

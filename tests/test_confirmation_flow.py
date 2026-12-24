@@ -467,3 +467,30 @@ class TestDurationEncoding:
         # A measured duration is small; a clock reading is ~1e9 ms. Anything in
         # between would mean the fix is only half applied.
         assert 0 <= last["duration_ms"] < 60_000
+
+
+def test_approval_is_only_valid_for_the_key_that_got_it(tmp_path):
+    from api_keys import Client, current_client
+
+    srv, calls = make_server(tmp_path)
+    args = {"path": "/media/x"}
+
+    def call_as(client_id, request):
+        token = current_client.set(Client(client_id, client_id, "full"))
+        try:
+            return asyncio_run(srv._dispatch_tool("delete", args, FakeContext(), request))
+        finally:
+            current_client.reset(token)
+
+    first = call_as("a", params(arguments=args))
+    retry = params(
+        arguments=args,
+        request_state=first.request_state,
+        input_responses={"confirm": {"action": "accept", "content": {"approve": True}}},
+    )
+    with pytest.raises(ToolFailureError) as refused:
+        call_as("b", retry)
+    assert refused.value.payload["error"]["code"] == "confirmation_invalid"
+    assert calls == []
+    call_as("a", retry)
+    assert len(calls) == 1

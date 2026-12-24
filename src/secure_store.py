@@ -28,7 +28,15 @@ class StoreError(RuntimeError):
 
 
 def _check_private(path: Path) -> None:
-    """Refuse a file another local user owns or can read. POSIX only."""
+    """Refuse a file another local user owns or can read."""
+    if os.name == "nt":
+        # The audit settings.json gets. Imported late: config imports this module.
+        from config import SynologyConfig
+
+        path.stat()  # a missing file is not a permission problem
+        if not SynologyConfig.__new__(SynologyConfig)._check_windows_file_permissions(path):
+            raise StoreError(f"{path} is not private to this user; see the log")
+        return
     if not hasattr(os, "getuid"):
         return
     info = path.stat()
@@ -96,8 +104,11 @@ class SecretBox:
 
     _PREFIX = "v1"
 
-    def __init__(self, key_path: Path) -> None:
+    def __init__(self, key_path: Path, *, check_private: bool = True) -> None:
         self.key_path = key_path
+        # A key file the operator names may be a mounted secret, which Docker
+        # and Kubernetes present as root-owned and world-readable.
+        self._check = check_private
 
     def _key(self, *, create: bool) -> bytes:
         key = self._read_key()
@@ -121,14 +132,15 @@ class SecretBox:
 
     def _read_key(self) -> Optional[bytes]:
         try:
-            _check_private(self.key_path)
+            if self._check:
+                _check_private(self.key_path)
             key = base64.b64decode(self.key_path.read_bytes().strip(), validate=True)
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as exc:
             raise StoreError(f"cannot read the master key {self.key_path}: {exc}") from exc
         if len(key) != 32:
-            raise StoreError(f"{self.key_path} is not a 256-bit master key")
+            raise StoreError(f"{self.key_path} is not a master key (32 random bytes, base64)")
         return key
 
     def seal(self, value: dict[str, Any], context: list[str], *, create_key: bool = True) -> str:

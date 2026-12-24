@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from paths import normalize_roots
 from secure_store import JsonStore, SecretBox, StoreError
@@ -20,10 +21,24 @@ from secure_store import JsonStore, SecretBox, StoreError
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 
 
+def clean_url(url: str) -> str:
+    """Validate the address a password will be sent to; never guess at a typo."""
+    parts = urlsplit(url.strip())
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("the URL must look like https://192.168.1.10:5001")
+    if parts.username is not None or parts.query or parts.fragment:
+        raise ValueError("the URL must not contain a user name, '?' or '#'")
+    port = parts.port  # raises ValueError when it is not a valid port
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    if port is not None and port != {"http": 80, "https": 443}[parts.scheme]:
+        host = f"{host}:{port}"
+    return urlunsplit((parts.scheme, host, parts.path.rstrip("/"), "", ""))
+
+
 class NasStore:
     def __init__(self, data_dir: Path, key_path: Optional[Path] = None) -> None:
         self._store = JsonStore(data_dir / "nas.json")
-        self._box = SecretBox(key_path or data_dir / "master.key")
+        self._box = SecretBox(key_path or data_dir / "master.key", check_private=key_path is None)
 
     @staticmethod
     def _context(name: str, entry: dict[str, Any]) -> list[str]:
@@ -77,7 +92,7 @@ class NasStore:
         if not username or not password:
             raise ValueError("a NAS needs a user name and a password")
         entry: dict[str, Any] = {
-            "url": url,
+            "url": clean_url(url),
             "username": username,
             "verify_ssl": verify_ssl,
             "note": note,
@@ -89,6 +104,9 @@ class NasStore:
             stored = data.setdefault("nas", {})
             if name in stored:
                 raise ValueError(f"NAS '{name}' already exists")
+            same = [n for n, other in stored.items() if other["url"] == entry["url"]]
+            if same:
+                raise ValueError(f"NAS '{same[0]}' already uses {entry['url']}")
             # A new key would leave the entries sealed with a lost one unreadable
             # while looking healthy, so only the first entry may create it.
             entry["secrets"] = self._box.seal(

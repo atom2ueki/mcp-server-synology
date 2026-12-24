@@ -62,7 +62,7 @@ class ApiKeyStore:
         self._store = JsonStore(path)
         self._always_require = always_require
         self._lock = threading.Lock()
-        self._stamp: Optional[tuple[int, int, int]] = None
+        self._stamp: Optional[tuple[int, ...]] = None
         self._clients: dict[str, Client] = {}
         self._required = False
 
@@ -72,7 +72,11 @@ class ApiKeyStore:
         """Bring the cache up to date; raise StoreError if that is impossible."""
         try:
             info = self._store.path.stat()
-            stamp = (info.st_mtime_ns, info.st_size, info.st_ino)
+            # Mode and owner too: a file opened up to others must be re-checked.
+            stamp = (
+                info.st_mtime_ns, info.st_ctime_ns, info.st_size,
+                info.st_ino, info.st_mode, info.st_uid,
+            )
         except FileNotFoundError:
             if self._stamp is not None:
                 # Keys were in force a moment ago. A vanished file must not

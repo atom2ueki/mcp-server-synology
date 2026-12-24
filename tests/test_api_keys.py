@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -174,6 +175,13 @@ class TestAuthentication:
         assert harness.post("initialize", key=key).status_code == 503
         assert harness.post("initialize").status_code == 503
 
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+    def test_key_file_opened_to_others_closes_the_server(self, harness):
+        key = harness.keys.create("mac")
+        harness.connect(key)
+        harness.keys._store.path.chmod(0o644)
+        assert harness.post("initialize", key=key).status_code == 503
+
     def test_request_that_skipped_the_middleware_is_refused(self, harness):
         app = harness.server.server.streamable_http_app(json_response=True)
         with TestClient(app, base_url="http://127.0.0.1:8765") as bare:
@@ -200,6 +208,13 @@ class TestProfiles:
         key = harness.keys.create("viewer", profile="read_only")
         assert "create_directory" not in harness.tools(key)
         assert harness.call("create_directory", {"folder_path": "/a", "name": "b"}, key)["isError"]
+        assert harness.calls == []
+
+    @pytest.mark.parametrize("profile", ["read_only", "no_destructive"])
+    def test_limited_key_cannot_touch_shared_sessions(self, harness, profile):
+        key = harness.keys.create("viewer", profile=profile)
+        assert not {"synology_login", "synology_logout"} & harness.tools(key)
+        assert harness.call("synology_logout", {"nas_name": "home"}, key)["isError"] is True
         assert harness.calls == []
 
     def test_key_cannot_exceed_the_server_profile(self, config, tmp_path, monkeypatch):
@@ -266,6 +281,13 @@ class TestNasLimit:
         assert harness.call("list_shares", {}, key)["isError"] is True
         assert text(harness.call("synology_list_nas", {}, key)).count("nas_name") == 0
         assert harness.calls == []
+
+    def test_address_shared_with_another_account_is_refused(self, harness, config, key):
+        config.nas_configs["office-admin"] = dict(config.nas_configs["office"])
+        assert harness.call("list_shares", {"nas_name": "office"}, key)["isError"] is True
+        assert harness.calls == []
+        both = harness.keys.create("both", nas=["office", "office-admin"])
+        assert harness.call("list_shares", {"nas_name": "office"}, both)["isError"] is False
 
     def test_destructive_call_goes_to_the_limited_nas(self, harness, key):
         assert harness.call("delete", {"path": "/media/x"}, key)["isError"] is False
@@ -372,6 +394,11 @@ class TestCommandLine:
         assert admin_cli.run(["nas", "list"]) == 0
         assert "pw" not in capsys.readouterr().out
         assert admin_cli.run(["nas", "remove", "garage"]) == 0
+
+    def test_nas_add_never_sends_a_password_to_a_wrong_or_known_address(self, monkeypatch):
+        for url in ("https://nas:50011x", HOME + "/"):
+            assert admin_cli.run(["nas", "add", "new", "--url", url, "--username", "u"]) == 1
+        assert FakeAuth.seen == []
 
     def test_refused_login_stores_nothing(self, monkeypatch, capsys):
         monkeypatch.setattr(FakeAuth, "result", {"success": False, "error": {"code": 403}})

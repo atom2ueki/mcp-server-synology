@@ -11,6 +11,7 @@ from typing import Optional, Sequence
 from api_keys import PROFILES, ApiKeyStore
 from auth import SynologyAuth
 from config import config
+from nas_store import clean_url
 from secure_store import StoreError
 
 
@@ -92,9 +93,10 @@ def _nas(args: argparse.Namespace) -> int:
     if args.action == "add":
         if args.name in config.nas_configs:
             raise ValueError(f"NAS '{args.name}' is already configured")
-        url = config._normalize_base_url(args.url)
-        if not url.startswith(("http://", "https://")):
-            raise ValueError("--url must start with http:// or https://")
+        url = clean_url(args.url)
+        for name, entry in config.nas_configs.items():
+            if clean_url(entry["base_url"]) == url:
+                raise ValueError(f"NAS '{name}' already uses {url}")
         password = _read_secret(f"Password for {args.username}: ")
         otp_code = _read_secret("2FA code: ").strip() if args.otp else None
         auth = SynologyAuth(url, verify_ssl=args.verify_ssl)

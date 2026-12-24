@@ -308,8 +308,8 @@ The path is whatever `MCP_HTTP_PATH` is set to (default `/mcp`). No `command`, n
 **Without an API key, anything that can reach the HTTP port can call every tool with your NAS account.** A home network is not a safe boundary for that: guests, smart devices and any infected computer are on it too. Create one key per client:
 
 ```bash
-# In Docker, prefix each command with: docker exec -it synology-mcp-server
-# (docker-compose.http.yml names the container synology-mcp-http)
+# In Docker, prefix each command with: docker compose run --rm synology-mcp
+# or: docker compose -f docker-compose.http.yml run --rm synology-mcp-http
 python main.py keys add claude-mac
 python main.py keys add media-bot --profile no_destructive --nas home
 python main.py keys list
@@ -333,7 +333,8 @@ python main.py keys require on
 Until then the server accepts requests without a key, as it always did, and logs a warning at startup. Setting `MCP_REQUIRE_API_KEY=true` does the same and also holds if the key file is lost.
 
 - `--profile` is `full` (default), `no_destructive` or `read_only`, as in [tool profiles](#least-privilege-tool-profiles). It can only narrow the server's own `MCP_TOOL_PROFILE`.
-- `--nas` limits the key to named NAS units; repeat it for more. Such a key cannot use `synology_login` or `synology_logout`. The single NAS from `.env` is called `default`.
+- `--nas` limits the key to named NAS units; repeat it for more. If another NAS entry has the same address, the limited key is refused there, because both would share one DSM session. The single NAS from `.env` is called `default`.
+- Only an unlimited `full` key may use `synology_login` and `synology_logout`, because clients share the DSM sessions.
 - Creating, revoking and requiring keys takes effect without a restart. A tool call already running is not interrupted.
 - The [audit trail](#-audit-trail-and-tool-annotations) records which client made each call.
 - If the key file is damaged or readable by other users, the server refuses requests instead of running open.
@@ -931,8 +932,8 @@ The docker-compose.yml automatically mounts your `~/.config/synology-mcp` direct
 Instead of writing a password into `settings.json`, the server can store the account itself:
 
 ```bash
-# In Docker, prefix each command with: docker exec -it synology-mcp-server
-# (docker-compose.http.yml names the container synology-mcp-http)
+# In Docker, prefix each command with: docker compose run --rm synology-mcp
+# or: docker compose -f docker-compose.http.yml run --rm synology-mcp-http
 python main.py nas add home --url https://192.168.1.10:5001 --username mcp-service
 python main.py nas add office --url https://192.168.1.20:5001 --username mcp-service --otp
 python main.py nas list
@@ -944,12 +945,14 @@ python main.py nas remove office
 | File in `MCP_DATA_DIR` | Content |
 |---|---|
 | `nas.json` | Addresses and user names; passwords and device tokens encrypted with AES-256-GCM |
-| `master.key` | The encryption key, created on first use. `MCP_MASTER_KEY_FILE` puts it elsewhere |
+| `master.key` | The encryption key, created on first use. `MCP_MASTER_KEY_FILE` puts it elsewhere, for example a mounted secret made with `openssl rand -base64 32`; its permissions are then up to you |
 | `api_keys.json` | [API key](#api-keys) names, limits and hashes |
 
 `MCP_DATA_DIR` defaults to the directory of `settings.json`; the compose files use a named volume. Back up `master.key` separately from `nas.json`: together they give away the passwords, and without the key the accounts must be added again. Encryption protects a leaked file or backup. It cannot protect against someone who controls the host, because the server has to be able to read the passwords itself.
 
-A stored NAS takes precedence over a `settings.json` entry of the same name. As with `settings.json`, `SYNOLOGY_URL` is ignored once a named NAS exists.
+A stored NAS takes precedence over a `settings.json` entry of the same name. As with `settings.json`, `SYNOLOGY_URL` is ignored once a named NAS exists. Each address can be stored once.
+
+These files get the same permission check as `settings.json`, including the Windows ACL check described below.
 
 ### ⚠️ Security Recommendations
 
