@@ -379,7 +379,7 @@ The compose file publishes the port on this computer only. Either put an [HTTPS 
 
 ### Details
 
-- The portal password is stored as a salted scrypt hash. After five wrong attempts each further one has to wait, up to a minute. Behind a reverse proxy everyone shares its address for this, unless you set uvicorn's `FORWARDED_ALLOW_IPS` to the proxy's address; the proxy must then set `X-Forwarded-For` itself. A sign-in lasts 12 hours or until the server restarts.
+- The portal password is stored as a salted scrypt hash. After five wrong attempts each further one has to wait, up to a minute. Behind a reverse proxy everyone shares its address for this, unless you set uvicorn's `FORWARDED_ALLOW_IPS` to the proxy's address; the proxy must then set `X-Forwarded-For` itself. Until then, someone on your network who keeps guessing can block sign-in for as long as they continue; open sessions, MCP clients and the command line are not affected. A sign-in lasts 12 hours or until the server restarts.
 - An API key never opens the portal, so a client cannot give itself more access.
 - Forgot the password? `python main.py portal reset` removes the portal account and keeps NAS accounts and keys. Then register again with a new setup code.
 - `MCP_PORTAL=false` turns the portal off. The command line does the same work: `python main.py keys` and `python main.py nas`.
