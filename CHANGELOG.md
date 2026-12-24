@@ -50,7 +50,8 @@
 - **With several NAS units, a call that can change something must name its NAS** — without
   `nas_name` it used to go to the oldest session, so an upload could land on another NAS when the
   first was down. A read without `nas_name` uses the first configured NAS, logs in to it again if
-  needed, and fails rather than moving on. Setups with one NAS or `AUTO_LOGIN=false` are unchanged.
+  needed, and fails rather than moving on; with `AUTO_LOGIN=false` it still uses the oldest
+  session. Setups with one NAS are unchanged.
 - **The usage skill is replaced by an Agent usage section in the README** — `skills/synology-nas/`
   is removed. Its tool-selection, targeting/auth, path, destructive-confirmation and Container
   Manager rules now live in the README's "Agent usage" section, and the most important ones are in

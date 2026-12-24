@@ -721,7 +721,9 @@ class TestKeys:
         assert not any(secret in log for secret in ("secret-pw", PASSWORD, token))
 
 
-def test_with_several_nas_a_change_must_name_one(site):
+@pytest.mark.parametrize("auto_login", [True, False])
+def test_with_several_nas_a_change_must_name_one(site, monkeypatch, auto_login):
+    monkeypatch.setattr(site.config, "auto_login", auto_login)
     server, reached = site.server, []
     for tool_name in ("create_directory", "list_directory"):
         tool, _ = server._tool_registry[tool_name]

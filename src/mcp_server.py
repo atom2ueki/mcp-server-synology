@@ -617,15 +617,14 @@ class SynologyMCPServer:
         """Whether a call names no NAS although there are several.
 
         Which one is the first can change with a restart, after an import or a
-        removal. Reading from it is harmless, writing to it is not. With
-        AUTO_LOGIN=false the user picks what is connected.
+        removal, and with AUTO_LOGIN=false after any new login. Reading from it
+        is harmless, writing to it is not.
         """
         return (
-            config.auto_login
-            and "nas_name" in (tool.input_schema or {}).get("properties", {})
+            "nas_name" in (tool.input_schema or {}).get("properties", {})
             and not arguments.get("nas_name")
             and not arguments.get("base_url")
-            and len(self._configured_nas_names()) > 1
+            and max(len(self._configured_nas_names()), len(self.sessions)) > 1
         )
 
     def connect_nas(self, name: str) -> None:
@@ -1193,8 +1192,8 @@ class SynologyMCPServer:
             self._record_audit(name, arguments, "rejected_no_nas", risk, None)
             raise tool_failure(
                 "nas_name_required",
-                f"'{name}' can change something and several NAS units are configured. "
-                f"Pass nas_name: {names}.",
+                f"'{name}' can change something and there are several NAS units. "
+                f"Pass nas_name ({names}) or base_url.",
             )
         restricted = [
             profile
