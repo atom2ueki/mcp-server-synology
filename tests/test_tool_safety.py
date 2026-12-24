@@ -93,6 +93,7 @@ ADDITIVE = {
     "synology_login",
     "synology_logout",
     "create_directory",
+    "upload_file",  # has no overwrite: an existing destination is an error
     "ds_create_task",
     "ds_pause_tasks",
     "ds_resume_tasks",
@@ -163,6 +164,7 @@ FENCE = re.compile(
 def _server(monkeypatch, auto_login=False):
     """A server with every conditional tool registered (login/logout too)."""
     monkeypatch.setattr(config, "auto_login", auto_login)
+    monkeypatch.setattr(config, "upload_dir", "/uploads")
     from mcp_server import SynologyMCPServer
 
     return SynologyMCPServer()

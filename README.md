@@ -410,7 +410,7 @@ MCP_FILESTATION_WRITE_PATHS=/volume1/media,/volume1/backups
 }
 ```
 
-It applies to `create_directory`, `create_file`, `copy_file`, `move_file`, `rename_file` and `delete`; with file copies only the destination is checked, while a move checks both ends because removing the source is a write too. A structurally valid path outside the list fails with `path_outside_roots` before any NAS call. Roots are canonicalized at startup and a malformed entry aborts startup rather than silently widening access; leaving the setting empty keeps today's behaviour. Independently of the list, a write whose target is a share, volume or filesystem root is always refused.
+It applies to `create_directory`, `create_file`, `upload_file`, `copy_file`, `move_file`, `rename_file` and `delete`; with file copies only the destination is checked, while a move checks both ends because removing the source is a write too. A structurally valid path outside the list fails with `path_outside_roots` before any NAS call. Roots are canonicalized at startup and a malformed entry aborts startup rather than silently widening access; leaving the setting empty keeps today's behaviour. Independently of the list, a write whose target is a share, volume or filesystem root is always refused.
 
 ### Least privilege: tool profiles
 
@@ -425,7 +425,7 @@ MCP_DISABLED_TOOL_DOMAINS=container,nfs
 | Domain | Tools | Covers |
 |---|---|---|
 | `session` | 4 | `synology_status`, `synology_list_nas`, `synology_login`, `synology_logout` |
-| `file_station` | 11 | File Station: files, folders, uploads, links |
+| `file_station` | 12 | File Station: files, folders, uploads, links (`upload_file` only with `MCP_UPLOAD_DIR`) |
 | `download_station` | 8 | Download Station tasks |
 | `health` | 13 | system health, storage, DSM/package status, **`synology_lun_list`/`synology_lun_get`** |
 | `update_security` | 9 | DSM update and hardening settings |
@@ -508,6 +508,9 @@ The same settings can live in `settings.json` under `server.audit` (`enabled`, `
   - `content` (optional): File content (default: empty string)
   - `overwrite` (optional): Overwrite existing files (default: false)
   - `encoding` (optional): `text` (default) or strict `base64`; decoded content is limited to 8 MiB
+- **`upload_file`** - Upload a file of any size from the server's own disk *(only with `MCP_UPLOAD_DIR`)*
+  - `source` (required): File path relative to the upload directory
+  - `path` (required): Full destination file path; missing parent folders are created
 - **`create_directory`** - Create new directories
   - `folder_path` (required): Parent directory path starting with `/`
   - `name` (required): New directory name
@@ -525,6 +528,32 @@ The same settings can live in `settings.json` under `server.audit` (`enabled`, `
   - `source_path` (required): Source file path
   - `destination_folder` (required): Existing destination directory; the filename is preserved
   - `overwrite` (optional): Overwrite an existing same-named file (default: false)
+
+#### Large uploads
+
+`create_file` carries its content through the model, hence its 8 MiB limit. For anything
+larger, set `MCP_UPLOAD_DIR` to an absolute directory the server can read, and
+`upload_file` streams files from there to the NAS. With Docker, mount it read-only:
+
+```yaml
+    environment:
+      - MCP_UPLOAD_DIR=/uploads
+    volumes:
+      - /srv/uploads:/uploads:ro
+```
+
+It never replaces a file: an existing destination is an error, and there is no overwrite
+option. It checks the byte count on the NAS afterwards and never deletes the source. If an
+upload fails that check, the bad file stays on the NAS for you to inspect. An upload stops
+if the source changes meanwhile, but a paused download looks like a finished file, so only
+put complete files there. File names with double quotes, backslashes or control characters
+are refused. There is no limit on the total size: use a DSM quota if that matters. Symlinks and
+`..` are refused in `source`, so whoever fills the directory cannot make the server upload
+its own files, such as `settings.json`. Hard links cannot be told apart from ordinary
+files, so make sure whoever fills the directory cannot link to other files the server can
+read: a separate filesystem, or a container that sees only this directory. Mounting it
+read-only into the server does not prevent that. Every client of the server can upload anything in
+the directory, so mount a dedicated one. Not available on Windows outside Docker.
 
 `copy_file` verifies the destination path and byte count. It is not a consistent
 backup method for a live SQLite database; use SQLite's online backup mechanism

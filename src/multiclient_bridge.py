@@ -94,6 +94,7 @@ class MCPBridge:
         self.mcp_server: "SynologyMCPServer | None" = None
         self.running = False
         self.shutdown_event = asyncio.Event()
+        self._upload_tasks: set[asyncio.Task] = set()
 
     async def _initialize_mcp_server(self) -> bool:
         """Initialize the MCP server instance."""
@@ -291,6 +292,23 @@ class MCPBridge:
             logger.error(f"❌ {client_type}: error handling message: {e}")
             return None
 
+    @staticmethod
+    def _is_upload(message: str | bytes) -> bool:
+        try:
+            data = json.loads(message)
+            return data["method"] == "tools/call" and data["params"]["name"] == "upload_file"
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return False
+
+    async def _answer(self, websocket, message: str | bytes) -> None:
+        try:
+            response = await self._handle_message(message, "XIAOZHI")
+            if response:
+                await websocket.send(response)
+        except Exception as e:
+            logger.error(f"❌ Error handling message: {e}")
+            # Don't break on message handling errors, just log them
+
     async def _stdio_handler(self):
         """Handle stdio communication using shared MCP stdio server."""
         logger.info("📟 Starting stdio handler")
@@ -385,13 +403,13 @@ class MCPBridge:
                             # Don't reset connection_start_time - we need it for disconnect logging
                             logger.debug(f"✅ Connection stable for {connection_duration:.1f}s")
 
-                    try:
-                        response = await self._handle_message(message, "XIAOZHI")
-                        if response:
-                            await websocket.send(response)
-                    except Exception as e:
-                        logger.error(f"❌ Error handling message: {e}")
-                        # Don't break on message handling errors, just log them
+                    if self._is_upload(message):
+                        # Can run for hours; everything else stays in order.
+                        task = asyncio.create_task(self._answer(websocket, message))
+                        self._upload_tasks.add(task)
+                        task.add_done_callback(self._upload_tasks.discard)
+                    else:
+                        await self._answer(websocket, message)
 
             except websockets.exceptions.ConnectionClosed as e:
                 connection_duration = (
@@ -439,6 +457,11 @@ class MCPBridge:
                 logger.error(f"🤖 Xiaozhi connection error: {e}")
                 consecutive_failures += 1
             finally:
+                # Nobody is left to answer, and they would keep the upload threads.
+                uploads = list(self._upload_tasks)
+                for task in uploads:
+                    task.cancel()
+                await asyncio.gather(*uploads, return_exceptions=True)
                 # Ensure websocket is properly closed.
                 #
                 # No `.closed` guard: that attribute belonged to the legacy

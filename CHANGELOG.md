@@ -2,7 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+- **`upload_file`** — stream a file of any size from a directory on the server to the NAS.
+  `create_file` takes its content from the model and stops at 8 MiB. The tool is listed only
+  when `MCP_UPLOAD_DIR` is set, so other deployments see no change in `tools/list`. It has no
+  overwrite option: an existing destination is an error. Symlinks in the source path are refused,
+  the byte count is verified on the NAS, and the source is left in place.
+
 ### Fixed
+- File Station request errors no longer contain the DSM session id.
+- A tool call cancelled by the client now leaves a `cancelled` audit record.
 - **Audit log no longer breaks every tool call on Windows with Python 3.11/3.12** — `os.fchmod`
   only exists on Windows from Python 3.13, so the 0600 hardening of the audit file raised
   `AttributeError` and failed each call. It is now applied only where `os.fchmod` exists; POSIX

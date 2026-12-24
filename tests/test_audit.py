@@ -243,7 +243,7 @@ class TestNoFchmod:
 
 
 class TestFchmodHardening:
-    @pytest.mark.skipif(not hasattr(os, "fchmod"), reason="POSIX only")
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX only")
     def test_fchmod_still_tightens_a_loose_file(self, tmp_path):
         log = make_log(tmp_path)
         log.path.write_text("")

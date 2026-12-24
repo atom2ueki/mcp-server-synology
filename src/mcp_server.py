@@ -6,6 +6,7 @@ import json
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 from typing import Callable, Dict, Optional
@@ -52,6 +53,7 @@ from trash import (
     trash_root_for,
 )
 from update import SynologySecurity, SynologyUpdate
+from upload_source import open_upload_source
 from usermanagement import SynologyUserManager
 
 # DSM's login codes, decoded. One table for both call sites (`_handle_login`
@@ -184,6 +186,10 @@ class SynologyMCPServer:
         # One id per process, so lines from a restarted server are still
         # attributable to a single run without relying on timestamps.
         self.run_id = uuid4().hex[:12]
+        # Uploads can take hours; in asyncio's shared pool a few would leave no
+        # thread for any other tool.
+        self._upload_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="upload")
+        self._uploads: set[tuple[str, str]] = set()
         self.audit = AuditLog(
             config.audit_log_path,
             enabled=config.audit_enabled,
@@ -373,6 +379,10 @@ class SynologyMCPServer:
             if spec.name in withheld:
                 self._withheld_tools += 1
                 self._withheld_by_domain += 1
+                continue
+            # Useless without a directory to read from, so it costs a client
+            # nothing in tools/list until the operator configures one.
+            if spec.name == "upload_file" and not config.upload_dir:
                 continue
             self._register_tool(spec)
         if not config.auto_login or not config.has_synology_credentials():
@@ -1018,6 +1028,13 @@ class SynologyMCPServer:
                 if resolved != target:
                     raise self._confirmation_error(name, "NAS resolution changed after approval; retry with an explicit target.")
             result = await handler(execution_arguments)
+        except asyncio.CancelledError:
+            # Work already handed to a thread or to DSM may still take effect.
+            self._record_audit(
+                name, arguments, "cancelled", risk, started,
+                extra={"confirmation": confirmation},
+            )
+            raise
         except Exception as exc:
             self._record_audit(
                 name, arguments, "error", risk, started,
@@ -1569,6 +1586,37 @@ class SynologyMCPServer:
             types.TextContent(
                 type="text", text=f"Create file result: {json.dumps(result, indent=2)}"
             )
+        ]
+
+    async def _handle_upload_file(self, arguments: dict) -> list[types.TextContent]:
+        """Stream one file from the server's upload directory to the NAS."""
+        base_url = await self._base_url_for(arguments)
+        path = self._admit_write_args("upload_file", arguments, base_url)["path"]
+        _, filestation = await self._filestation_for(arguments, base_url)
+
+        cancelled = threading.Event()
+
+        def upload() -> dict:
+            with open_upload_source(config.upload_dir, arguments["source"]) as source:
+                return filestation.upload_file(source, path, cancelled.is_set)
+
+        # A client that gave up waiting may retry while its first call still sends.
+        # Normalized as it will be sent: one name can be spelled in several ways.
+        target = (base_url, filestation._format_path(path))
+        if target in self._uploads:
+            raise ValueError(f"An upload to {path} is already running")
+        self._uploads.add(target)
+        future = self._upload_pool.submit(upload)
+        # Not `finally`: a cancelled call returns before its thread has stopped.
+        future.add_done_callback(lambda _: self._uploads.discard(target))
+        try:
+            result = await asyncio.wrap_future(future)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+        return [
+            types.TextContent(type="text", text=f"Upload result: {json.dumps(result, indent=2)}")
         ]
 
     async def _handle_create_directory(self, arguments: dict) -> list[types.TextContent]:

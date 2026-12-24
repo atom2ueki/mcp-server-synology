@@ -3,6 +3,7 @@
 import base64
 import binascii
 import hashlib
+import io
 import json
 import logging
 import mimetypes
@@ -11,12 +12,77 @@ import posixpath
 import tempfile
 import time
 import unicodedata
+import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, BinaryIO, Callable, Dict, List, Optional
 
 import requests
 
+from utils.synology_api import scrub_secrets
+
 logger = logging.getLogger(__name__)
+
+
+class _MultipartUpload:
+    """A multipart body that streams its file part.
+
+    `requests` builds a `files=` body in memory, which a multi-gigabyte upload
+    cannot afford. It sends an object with `read` and `__len__` piecewise, with a
+    Content-Length. DSM requires the file to be the last part.
+
+    `check` runs before every piece and stops the upload by raising. Because the
+    closing boundary is withheld until it has passed, DSM is then left with an
+    incomplete request and does not store the file. `sent` tells whether the
+    whole body was handed over, after which DSM may have stored it.
+    """
+
+    def __init__(
+        self,
+        fields: Dict[str, str],
+        filename: str,
+        source: BinaryIO,
+        size: int,
+        check: Callable[[], None],
+    ):
+        boundary = uuid.uuid4().hex
+        self.content_type = f"multipart/form-data; boundary={boundary}"
+        head = "".join(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
+            for key, value in fields.items()
+        )
+        head += (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        )
+        self._head = io.BytesIO(head.encode("utf-8"))
+        self._tail = io.BytesIO(f"\r\n--{boundary}--\r\n".encode("ascii"))
+        self._source = source
+        self._remaining = size
+        self._check = check
+        self.sent = False
+        self._length = len(self._head.getvalue()) + size + len(self._tail.getvalue())
+
+    def __len__(self) -> int:
+        return self._length
+
+    def read(self, amount: int = -1) -> bytes:
+        if amount is None or amount < 0:
+            amount = self._length
+        if self.sent:
+            return b""  # urllib3 reads once more to find the end
+        self._check()
+        chunk = self._head.read(amount)
+        if chunk:
+            return chunk
+        if self._remaining:
+            chunk = self._source.read(min(amount, self._remaining))
+            if not chunk:
+                raise ValueError("Source file shrank during the upload")
+            self._remaining -= len(chunk)
+            return chunk
+        chunk = self._tail.read(amount)
+        self.sent = self._tail.tell() == len(self._tail.getvalue())
+        return chunk
 
 
 class SynologyFileStation:
@@ -24,6 +90,10 @@ class SynologyFileStation:
 
     DEFAULT_MAX_BYTES = 1024 * 1024
     MAX_CONTENT_BYTES = 8 * 1024 * 1024
+    # Seconds an upload may stall: while sending, or waiting for DSM's answer.
+    UPLOAD_TIMEOUT = 600
+    # Pauses before asking DSM again for the size of a file it just accepted.
+    UPLOAD_VERIFY_DELAYS = (2, 5, 10)
 
     def __init__(
         self,
@@ -134,23 +204,29 @@ class SynologyFileStation:
             **params,
         }
 
-        if use_post:
-            response = requests.post(
-                self.api_url,
-                data=request_params,
-                headers=self._csrf_headers(post=True),
-                verify=self.verify_ssl,
-                timeout=15,
-            )
-        else:
-            response = requests.get(
-                self.api_url,
-                params=request_params,
-                headers=self._csrf_headers(post=False) or None,
-                verify=self.verify_ssl,
-                timeout=15,
-            )
-        response.raise_for_status()
+        try:
+            if use_post:
+                response = requests.post(
+                    self.api_url,
+                    data=request_params,
+                    headers=self._csrf_headers(post=True),
+                    verify=self.verify_ssl,
+                    timeout=15,
+                )
+            else:
+                response = requests.get(
+                    self.api_url,
+                    params=request_params,
+                    headers=self._csrf_headers(post=False) or None,
+                    verify=self.verify_ssl,
+                    timeout=15,
+                )
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            # The message holds the URL, and with it the session id. Same
+            # exception, so callers can still tell a timeout from an HTTP error.
+            exc.args = (scrub_secrets(exc),)
+            raise exc from None
 
         return response.json()
 
@@ -664,6 +740,109 @@ class SynologyFileStation:
                 os.unlink(temp_file_path)
             except Exception:
                 pass  # Ignore cleanup errors
+
+    def upload_file(
+        self, source: BinaryIO, path: str, cancelled: Callable[[], bool] = lambda: False
+    ) -> Dict[str, Any]:
+        """Stream an open file to a new file on the NAS and verify its size."""
+        formatted_path = self._format_path(path)
+        directory, filename = posixpath.split(formatted_path)
+        # A multipart header cannot carry these unescaped, and DSM might store
+        # the escaped spelling: a file other than the one that was asked for.
+        if any(char in '"\\' or ord(char) < 32 or ord(char) == 127 for char in filename):
+            raise ValueError(
+                "Destination file name must not contain double quotes, backslashes "
+                "or control characters"
+            )
+
+        def state() -> tuple:
+            info = os.fstat(source.fileno())
+            return info.st_size, info.st_mtime_ns
+
+        before = state()
+        size = before[0]
+
+        def check() -> None:
+            if cancelled():
+                raise ValueError("Upload cancelled")
+            # The size alone misses a download into a preallocated file.
+            if state() != before:
+                raise ValueError("Source file changed during the upload")
+
+        # Saves sending gigabytes only to be refused. It also renews an expired
+        # session (error 119) while there is no half-sent body to rewind.
+        if self._path_exists(formatted_path):
+            raise FileExistsError(f"Destination path already exists: {formatted_path}")
+
+        # `overwrite` is left out on purpose: DSM then fails on an existing file,
+        # where "false" would skip the upload and still report success.
+        body = _MultipartUpload(
+            {"path": directory, "create_parents": "true"}, filename, source, size, check
+        )
+        headers = {"Content-Type": body.content_type}
+        if self.syno_token:
+            headers["X-SYNO-TOKEN"] = self.syno_token
+        maybe_stored = f"{formatted_path} may be on the NAS; check it before retrying"
+        try:
+            response = requests.post(
+                self.api_url,
+                params={
+                    "api": "SYNO.FileStation.Upload",
+                    "version": "2",
+                    "method": "upload",
+                    "_sid": self.session_id,
+                },
+                data=body,
+                headers=headers,
+                verify=self.verify_ssl,
+                # urllib3 applies the connect timeout to sending the body too, so
+                # 15 seconds here would abort whenever the NAS pauses that long.
+                timeout=(self.UPLOAD_TIMEOUT, self.UPLOAD_TIMEOUT),
+                allow_redirects=False,  # the body cannot be sent twice
+            )
+        except requests.RequestException as exc:
+            # Its message contains the URL, and with it the session id.
+            hint = f"; {maybe_stored}" if body.sent else ""
+            raise IOError(f"Upload failed: {type(exc).__name__}{hint}") from None
+        if not 200 <= response.status_code < 300:
+            hint = f"; {maybe_stored}" if response.status_code >= 500 else ""
+            raise IOError(f"Upload failed with HTTP status {response.status_code}{hint}")
+        try:
+            result = response.json()
+        except ValueError:
+            raise IOError(f"DSM's answer to the upload is not JSON; {maybe_stored}") from None
+        if not result.get("success"):
+            error_code = result.get("error", {}).get("code", "unknown")
+            if error_code == 414:
+                raise FileExistsError(f"Destination path already exists: {formatted_path}")
+            raise Exception(f"Upload failed with error: {error_code}")
+
+        uploaded = self._uploaded_file_info(formatted_path, cancelled)
+        if uploaded.get("type") != "file" or uploaded.get("size") != size:
+            raise IOError(
+                f"Uploaded byte count does not match the source: {formatted_path} has "
+                f"{uploaded.get('size')} of {size} bytes; it was left on the NAS"
+            )
+        if state() != before:
+            raise ValueError(
+                "Source file changed during the upload, so the copy may be incomplete; "
+                f"{formatted_path} was left on the NAS"
+            )
+        return {"success": True, "path": formatted_path, "size": size}
+
+    def _uploaded_file_info(self, path: str, cancelled: Callable[[], bool]) -> Dict[str, Any]:
+        """Look up a file DSM just accepted, giving a busy NAS a few chances."""
+        for delay in (*self.UPLOAD_VERIFY_DELAYS, None):
+            try:
+                return self.get_file_info(path)
+            except Exception as exc:
+                if delay is None or cancelled():
+                    raise IOError(
+                        f"DSM accepted the upload, but {path} could not be verified "
+                        f"({exc}); check it before retrying"
+                    ) from None
+            time.sleep(delay)
+        raise AssertionError("unreachable")
 
     def create_directory(
         self, folder_path: str, name: str, force_parent: bool = False
