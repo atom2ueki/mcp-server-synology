@@ -550,8 +550,9 @@ put complete files there. File names with double quotes, backslashes or control 
 are refused. There is no limit on the total size: use a DSM quota if that matters. Symlinks and
 `..` are refused in `source`, so whoever fills the directory cannot make the server upload
 its own files, such as `settings.json`. Hard links cannot be told apart from ordinary
-files, so keep the directory on its own mount, as above, or make sure whoever fills it
-cannot link to files the server can read. Every client of the server can upload anything in
+files, so make sure whoever fills the directory cannot link to other files the server can
+read: a separate filesystem, or a container that sees only this directory. Mounting it
+read-only into the server does not prevent that. Every client of the server can upload anything in
 the directory, so mount a dedicated one. Not available on Windows outside Docker.
 
 `copy_file` verifies the destination path and byte count. It is not a consistent

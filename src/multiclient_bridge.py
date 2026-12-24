@@ -297,7 +297,7 @@ class MCPBridge:
         try:
             data = json.loads(message)
             return data["method"] == "tools/call" and data["params"]["name"] == "upload_file"
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             return False
 
     async def _answer(self, websocket, message: str | bytes) -> None:

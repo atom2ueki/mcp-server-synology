@@ -472,3 +472,10 @@ async def test_xiaozhi_uploads_run_beside_other_messages_until_disconnect(monkey
     await asyncio.wait_for(bridge._xiaozhi_client(), timeout=5)
     assert sent == ([ping] if disconnect else [ping, upload_call])
     assert stopped == ([True] if disconnect else [])
+
+
+@pytest.mark.parametrize("message", ["[" * 200_000, "not json", "[]", '{"method": "tools/call"}'])
+def test_odd_xiaozhi_messages_are_not_uploads_and_do_not_raise(message):
+    from multiclient_bridge import MCPBridge
+
+    assert MCPBridge._is_upload(message) is False
