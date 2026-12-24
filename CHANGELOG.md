@@ -3,6 +3,15 @@
 ## [Unreleased]
 
 ### Added
+- **API keys for the HTTP transport** — until now anything that could reach the HTTP port could
+  call every tool. `keys add NAME` creates one key per client, optionally limited to a tool
+  profile and to named NAS units; only a hash is stored, and a revoke applies at once. The audit
+  trail names the client. Existing deployments keep working without keys and get a startup
+  warning; `keys require on` (or `MCP_REQUIRE_API_KEY=true`) refuses requests without one. Stdio
+  is unaffected.
+- **Encrypted NAS accounts** — `nas add NAME` checks a login, including 2FA, and stores the
+  password and device token with AES-256-GCM. `settings.json` and `.env` keep working.
+- `MCP_DATA_DIR` for both, a named volume in the compose files.
 - **`upload_file`** — stream a file of any size from a directory on the server to the NAS.
   `create_file` takes its content from the model and stops at 8 MiB. The tool is listed only
   when `MCP_UPLOAD_DIR` is set, so other deployments see no change in `tools/list`. It has no
