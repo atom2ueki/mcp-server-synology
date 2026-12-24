@@ -337,6 +337,7 @@ class TestSetTriggered:
         out = run(fake, lambda t: t.set_script_task("Synology_HDD_db", "id", "shutdown"))
         assert out["error"]["code"] == "trigger_mismatch"
         assert not fake.called("SYNO.Core.EventScheduler.Root", "set")
+        assert not fake.called("SYNO.Core.User.PasswordConfirm", "auth")
 
     def test_kind_change_is_refused(self):
         fake = FakeTaskDSM(events=[HDD_DB])
@@ -390,6 +391,7 @@ class TestSetScheduled:
         out = run(fake, lambda t: t.set_script_task("once", "id", "schedule", schedule={"repeat": "once", "hour": 1}))
         assert out["error"]["code"] == "invalid_argument"
         assert not fake.called("SYNO.Core.TaskScheduler.Root", "create")
+        assert not fake.called("SYNO.Core.User.PasswordConfirm", "auth")
 
 
 class TestRunAndResult:
@@ -454,6 +456,20 @@ class TestRunAndResult:
         assert out["finished"] is False
         assert "300s" in out["message"] and "600" not in out["message"]
         assert out["poll_error"]["code"] == 117
+
+    def test_waiting_never_sleeps_past_the_requested_wait(self, monkeypatch):
+        now, slept = [0.0], []
+
+        def sleep(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+
+        monkeypatch.setattr(synology_tasks.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(synology_tasks.time, "sleep", sleep)
+        fake = FakeTaskDSM(scheduled=[SCHEDULED])  # its history stays empty
+        out = run(fake, lambda t: t.run_task("n", wait_seconds=5))
+        assert out["finished"] is False
+        assert slept == [2, 2, 1]
 
     def test_unreadable_output_setting_is_not_reported_as_off(self):
         fake = FakeTaskDSM(events=[HDD_DB], results={"Synology_HDD_db": [RUN_31]})
@@ -563,6 +579,17 @@ class TestServerGuards:
         assert '"owner": "root"' in plan and '"enable": true' in plan
         plan = srv._confirmation_plan("synology_task_set", {"name": "x", "script": "id", "owner": "richard", "enable": False})
         assert '"owner": "richard"' in plan and '"enable": false' in plan and "root" not in plan
+
+    def test_scheduled_calls_name_the_logged_in_account(self):
+        srv = self.server()  # BASE is not a configured NAS
+        with patch("auth.synology_auth.requests.post", return_value=_response(ok({"sid": "sid", "synotoken": "TOK"}))):
+            asyncio.run(srv._handle_login({"base_url": BASE, "username": "richard", "password": PASSWORD}))
+        fake = FakeTaskDSM(scheduled=[SCHEDULED])
+        g, p = patched(fake)
+        with g, p:
+            srv._get_tasks(BASE).run_task("n")
+        (sent,) = fake.called("SYNO.Core.TaskScheduler", "run")
+        assert sent[2]["tasks"] == [{"id": 7, "real_owner": "richard"}]
 
     def test_undeclared_argument_is_refused(self):
         srv = self.server()

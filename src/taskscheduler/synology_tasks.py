@@ -332,23 +332,16 @@ class SynologyTaskScheduler:
                 return described
             before = described["data"]
 
-        token = None
-        if owner == "root":
-            confirmed = self._confirm_token()
-            if not confirmed.get("success"):
-                return confirmed
-            token = confirmed["token"]
-
         notify = {
             "notify_enable": bool(notify_mail),
             "notify_mail": notify_mail or "",
             "notify_if_error": bool(notify_mail) and notify_only_on_error,
         }
         if want_type == _EVENT_TYPE:
-            written = self._write_event(name, script, trigger, owner, enable, notify, token, before)
+            written = self._write_event(name, script, trigger, owner, enable, notify, before)
         else:
             try:
-                written = self._write_scheduled(name, script, owner, enable, schedule, notify, token, row)
+                written = self._write_scheduled(name, script, owner, enable, schedule, notify, row)
             except ValueError as e:
                 return _refused("invalid_argument", str(e))
         if not written.get("success"):
@@ -387,7 +380,7 @@ class SynologyTaskScheduler:
             },
         }
 
-    def _write_event(self, name, script, trigger, owner, enable, notify, token, before) -> Dict[str, Any]:
+    def _write_event(self, name, script, trigger, owner, enable, notify, before) -> Dict[str, Any]:
         if before is not None and before.get("trigger") != trigger:
             return _refused("trigger_mismatch", f"{name!r} is a {before.get('trigger')} task; DSM fixes the event once created. Delete it first.")
         uid = self._uid(owner)
@@ -403,15 +396,19 @@ class SynologyTaskScheduler:
             "operation": script,
             **notify,
         }
-        if token is not None:
-            params["SynoConfirmPWToken"] = token
+        if owner == "root":
+            # Last, so a write refused above never sends the password.
+            confirmed = self._confirm_token()
+            if not confirmed.get("success"):
+                return confirmed
+            params["SynoConfirmPWToken"] = confirmed["token"]
         api = "SYNO.Core.EventScheduler.Root" if uid["uid"] == 0 else "SYNO.Core.EventScheduler"
         result = self._post(api, "set" if before else "create", 1, params)
         if not result.get("success"):
             return _failed("save triggered task", result)
         return {"success": True}
 
-    def _write_scheduled(self, name, script, owner, enable, schedule, notify, token, row) -> Dict[str, Any]:
+    def _write_scheduled(self, name, script, owner, enable, schedule, notify, row) -> Dict[str, Any]:
         if row is None:
             template = self._get("SYNO.Core.TaskScheduler", "get", 4, {"id": -1, "type": _SCHEDULED_TYPE, "real_owner": self._username})
         else:
@@ -431,8 +428,12 @@ class SynologyTaskScheduler:
             params["type"] = _SCHEDULED_TYPE
         else:
             params["id"] = row["id"]
-        if token is not None:
-            params["SynoConfirmPWToken"] = token
+        if owner == "root":
+            # Last, so a write refused above never sends the password.
+            confirmed = self._confirm_token()
+            if not confirmed.get("success"):
+                return confirmed
+            params["SynoConfirmPWToken"] = confirmed["token"]
         api = "SYNO.Core.TaskScheduler.Root" if owner == "root" else "SYNO.Core.TaskScheduler"
         result = self._post(api, "set" if row else "create", 4, params)
         if not result.get("success"):
@@ -615,8 +616,8 @@ class SynologyTaskScheduler:
         wait_seconds = min(wait_seconds, _MAX_WAIT_SECONDS)
         deadline = time.monotonic() + wait_seconds
         poll_error = None
-        while time.monotonic() < deadline:
-            time.sleep(_POLL_SECONDS)
+        while (left := deadline - time.monotonic()) > 0:
+            time.sleep(min(_POLL_SECONDS, left))
             runs = history()
             poll_error = runs.get("error")
             if not runs.get("success"):

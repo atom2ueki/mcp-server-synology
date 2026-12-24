@@ -763,7 +763,10 @@ class SynologyMCPServer:
             raise Exception(f"No active session for {base_url}. Please login first.")
 
         if base_url not in self.task_instances:
-            creds = self._credentials_for(base_url)
+            # The logged-in account, which synology_login can set for a NAS that
+            # is not configured; the configured one if this process did not log in.
+            auth = self.auth_instances.get(base_url)
+            account = (auth and auth.account) or (self._credentials_for(base_url) or {}).get("username")
             self.task_instances[base_url] = SynologyTaskScheduler(
                 base_url,
                 self.sessions[base_url],
@@ -772,7 +775,7 @@ class SynologyMCPServer:
                 # Read per write, never kept on the instance: a root script task
                 # needs the password re-confirmed each time it is saved.
                 password_provider=lambda: (self._credentials_for(base_url) or {}).get("password"),
-                username=(creds or {}).get("username") or "",
+                username=account or "",
             )
 
         return self.task_instances[base_url]
