@@ -16,7 +16,8 @@ READ_ONLY = types.ToolAnnotations(read_only_hint=True)
 # overwrites nothing. destructive_hint must be explicit: MCP defaults it to true.
 ADDITIVE = types.ToolAnnotations(read_only_hint=False, destructive_hint=False)
 # Deletes, overwrites, renames or replaces existing data or config, interrupts a
-# running service, or takes away access.
+# running service, or changes who has access. Granting access counts: a caller
+# held to "no destructive" tools must not be able to make itself an administrator.
 DESTRUCTIVE = types.ToolAnnotations(read_only_hint=False, destructive_hint=True)
 
 FENCE_PREAMBLE = (
