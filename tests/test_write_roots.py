@@ -112,7 +112,14 @@ class TestComposedTargets:
             "/volume1/media/new/movies"
         )
 
-    @pytest.mark.parametrize("name", ["..", "../backup", "new/../..", "a//b", "a\\b", "/", ""])
+    @pytest.mark.parametrize("name", ["movies", "/movies", "//movies", "movies/", " movies "])
+    def test_create_directory_ignores_edge_slashes_and_leaf_padding(self, name):
+        assert create_directory_target("/volume1/media", name) == "/volume1/media/movies"
+
+    @pytest.mark.parametrize(
+        "name",
+        ["..", "../backup", "new/../..", "a//b", "a\\b", "/", "", "new /movies", " new/movies"],
+    )
     def test_create_directory_refuses_bad_segments(self, name):
         with pytest.raises(ValueError):
             create_directory_target("/volume1/media", name)

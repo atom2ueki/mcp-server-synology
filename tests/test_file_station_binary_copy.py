@@ -237,7 +237,7 @@ def test_create_folder_nested_name_becomes_parent_path(monkeypatch):
     assert result["full_path"] == "/docker/scripts/syno_hdd_db"
 
 
-@pytest.mark.parametrize("name", ["a//b", "../etc", "a/./b", "a\\b", "/", "a/.."])
+@pytest.mark.parametrize("name", ["a//b", "../etc", "a/./b", "a\\b", "/", "a/..", "team /db", " team/db", "a/ b/c"])
 def test_create_folder_refuses_bad_segments(monkeypatch, name):
     fs, captured = capture_create(monkeypatch)
     with pytest.raises(Exception, match="Invalid directory name"):

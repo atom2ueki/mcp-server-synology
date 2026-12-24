@@ -210,13 +210,20 @@ def split_directory_name(folder_path: str, name: str) -> tuple[str, str]:
     ``force_parent`` decides whether missing ones are created. The write guard
     and the File Station call both use this one rule, so the path that is
     checked is always the path that is created.
+
+    Slashes at either end of the name are ignored. Whitespace around the leaf
+    is trimmed, but around a parent segment it is refused: DSM folder names may
+    contain it, so trimming would silently select a different folder.
     """
     if "\\" in name:
         raise ValueError(f"Invalid directory name {name!r}: use '/' to separate nested folders")
-    segments = [segment.strip() for segment in name.strip().strip("/").split("/")]
-    if any(segment in {"", ".", ".."} for segment in segments):
+    *parents, leaf = name.strip("/").split("/")
+    leaf = leaf.strip()
+    if any(segment.strip() in {"", ".", ".."} for segment in [*parents, leaf]):
         raise ValueError(f"Invalid directory name {name!r}: empty, '.' or '..' path segment")
-    return "/".join([folder_path.rstrip("/"), *segments[:-1]]), segments[-1]
+    if any(parent != parent.strip() for parent in parents):
+        raise ValueError(f"Invalid directory name {name!r}: whitespace around a parent folder")
+    return "/".join([folder_path.rstrip("/"), *parents]), leaf
 
 
 def create_directory_target(folder_path: str, name: str) -> str:

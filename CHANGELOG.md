@@ -26,7 +26,8 @@
 - **`create_directory` with a nested name** — `folder_path` `/docker` with `name` `scripts/db` had its
   separator stripped, created `/docker/scriptsdb` and reported success. It now creates `db` inside
   `/docker/scripts` (`force_parent` creates missing parents), and the write-path guard checks that same
-  path. Backslashes and empty, `.` or `..` segments are refused, as are undeclared arguments.
+  path. Slashes at either end of `name` are ignored; backslashes, empty (`a//b`), `.` or `..`
+  segments and whitespace around a parent segment are refused, as are undeclared arguments.
 - File Station request errors no longer contain the DSM session id.
 - A tool call cancelled by the client now leaves a `cancelled` audit record.
 - **Audit log no longer breaks every tool call on Windows with Python 3.11/3.12** — `os.fchmod`
