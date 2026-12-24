@@ -202,12 +202,33 @@ def canonical_path(path: str) -> str:
     return _canonical(path, "path")
 
 
+def split_directory_name(folder_path: str, name: str) -> tuple[str, str]:
+    """The parent folder and leaf name `create_directory` sends to DSM.
+
+    A name containing "/" is a path below ``folder_path``. DSM's CreateFolder
+    takes a single leaf name, so the leading segments extend the parent and
+    ``force_parent`` decides whether missing ones are created. The write guard
+    and the File Station call both use this one rule, so the path that is
+    checked is always the path that is created.
+
+    Slashes at either end of the name are ignored. Whitespace around the leaf
+    is trimmed, but around a parent segment it is refused: DSM folder names may
+    contain it, so trimming would silently select a different folder.
+    """
+    if "\\" in name:
+        raise ValueError(f"Invalid directory name {name!r}: use '/' to separate nested folders")
+    *parents, leaf = name.strip("/").split("/")
+    leaf = leaf.strip()
+    if any(segment.strip() in {"", ".", ".."} for segment in [*parents, leaf]):
+        raise ValueError(f"Invalid directory name {name!r}: empty, '.' or '..' path segment")
+    if any(parent != parent.strip() for parent in parents):
+        raise ValueError(f"Invalid directory name {name!r}: whitespace around a parent folder")
+    return "/".join([folder_path.rstrip("/"), *parents]), leaf
+
+
 def create_directory_target(folder_path: str, name: str) -> str:
-    """The path `create_directory` will create, using the implementation's clean rule."""
-    clean_name = name.strip().replace("/", "").replace("\\", "")
-    if clean_name in {"", ".", ".."}:
-        raise ValueError("directory name must be a plain name")
-    return posixpath.normpath(f"{folder_path.rstrip('/')}/{clean_name}")
+    """The path `create_directory` will create."""
+    return "/".join(split_directory_name(folder_path, name))
 
 
 def copy_target(destination_folder: str, source_path: str) -> str:

@@ -329,7 +329,11 @@ TOOLS = (
                     "description": "Parent directory path where the new folder "
                     "should be created (must start with /)",
                 },
-                "name": {"type": "string", "description": "Name of the new directory to create"},
+                "name": {
+                    "type": "string",
+                    "description": "Name of the new directory to create. May be nested "
+                    "('a/b'); set force_parent=true if 'a' may not exist yet",
+                },
                 "force_parent": {
                     "type": "boolean",
                     "description": "Whether to create parent directories if they "

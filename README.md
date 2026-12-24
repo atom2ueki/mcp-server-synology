@@ -550,7 +550,7 @@ The same settings can live in `settings.json` under `server.audit` (`enabled`, `
   - `path` (required): Full destination file path; missing parent folders are created
 - **`create_directory`** - Create new directories
   - `folder_path` (required): Parent directory path starting with `/`
-  - `name` (required): New directory name
+  - `name` (required): New directory name; `a/b` creates `b` inside `folder_path`/`a`
   - `force_parent` (optional): Create parent directories if needed (default: false)
 - **`delete`** - Delete files or directories (auto-detects type)
   - `path` (required): File/directory path starting with `/`
