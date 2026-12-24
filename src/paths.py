@@ -48,6 +48,21 @@ def _refuse_root(parts: Sequence[str], what: str) -> None:
         raise ValueError(f"refusing to {what} a filesystem, volume, or share root: /{'/'.join(parts)}")
 
 
+def _opened_home(canonical: str, roots: Sequence[str]) -> str | None:
+    """The home folder a configured root opens for this path, if any.
+
+    ``/homes`` holds everyone's private folders, so a root has to name one of
+    them. ``/homes`` alone, which an administrator account can read in full,
+    opens nothing.
+    """
+    for root in roots:
+        parts = root.strip("/").split("/")
+        if parts[0] == "homes" and len(parts) >= 2:
+            if canonical == root or canonical.startswith(root + "/"):
+                return f"/homes/{parts[1]}"
+    return None
+
+
 def _refuse_protected(canonical: str, protected: Sequence[str] = _PROTECTED) -> None:
     if any(canonical == p or canonical.startswith(p + "/") for p in protected):
         raise ValueError(f"refusing to write a protected system path: {canonical}")
@@ -173,7 +188,12 @@ def validate_write_path(
         raise ValueError(
             f"refusing to write a filesystem, volume, or share root: {canonical}"
         )
-    _refuse_protected(canonical, _PROTECTED_WRITE)
+    roots = normalize_roots(roots)  # once: an iterator would be empty the second time
+    home = _opened_home(canonical, roots)
+    if home is None:
+        _refuse_protected(canonical, _PROTECTED_WRITE)
+    elif canonical == home and not allow_share_root:
+        raise ValueError(f"refusing to replace or rename a home folder: {canonical}")
     return ensure_within_roots(canonical, roots)
 
 
