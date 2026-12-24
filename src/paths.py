@@ -188,7 +188,8 @@ def validate_write_path(
         raise ValueError(
             f"refusing to write a filesystem, volume, or share root: {canonical}"
         )
-    home = _opened_home(canonical, normalize_roots(roots))
+    roots = normalize_roots(roots)  # once: an iterator would be empty the second time
+    home = _opened_home(canonical, roots)
     if home is None:
         _refuse_protected(canonical, _PROTECTED_WRITE)
     elif canonical == home and not allow_share_root:

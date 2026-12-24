@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+from filestation.synology_filestation import SynologyFileStation  # noqa: E402
 from paths import admit_write, validate_delete_path, validate_write_path  # noqa: E402
 
 ALICE = ["/homes/alice"]
@@ -62,3 +63,17 @@ def test_a_folder_inside_a_home_opens_only_that_folder():
 def test_delete_stays_refused():
     with pytest.raises(ValueError, match="protected"):
         validate_delete_path("/homes/alice/a.txt")
+
+
+def test_roots_may_be_an_iterator():
+    with pytest.raises(ValueError, match="outside"):
+        validate_write_path("/media/private/a", iter(["/media/public"]))
+
+
+def test_move_to_a_missing_home_changes_nothing(monkeypatch):
+    service = SynologyFileStation("https://nas.example:5001", "sid")
+    monkeypatch.setattr(service, "_is_directory", lambda path: path in {"/homes", "/media"})
+    monkeypatch.setattr(service, "_path_exists", lambda path: path == "/media/x")
+    monkeypatch.setattr(service, "rename_file", lambda *a: pytest.fail("source was renamed"))
+    with pytest.raises(Exception, match="critical"):
+        service.move_file("/media/x", "/homes/alice")

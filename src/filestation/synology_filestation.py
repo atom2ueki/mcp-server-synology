@@ -1169,6 +1169,10 @@ class SynologyFileStation:
             if src_parent == dest_parent:
                 return self.rename_file(formatted_source, new_name)
 
+            # Before the rename below: a missing /homes/<name> would need a move
+            # into /homes, and refusing that later leaves the source renamed.
+            self._check_critical_path(dest_parent)
+
             # Same basename, different directory — plain move, no rename needed.
             # Without this guard, `staged` would equal `formatted_source` itself,
             # making `_path_exists(staged)` trivially True and routing into the
