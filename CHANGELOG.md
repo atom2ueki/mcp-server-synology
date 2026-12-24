@@ -21,6 +21,9 @@
   when `MCP_UPLOAD_DIR` is set, so other deployments see no change in `tools/list`. It has no
   overwrite option: an existing destination is an error. Symlinks in the source path are refused,
   the byte count is verified on the NAS, and the source is left in place.
+- **Task Scheduler tools** — `synology_task_list`, `_result`, `_set`, `_run`, `_delete` and
+  `_output_set` manage user-defined scripts that run at boot-up, at shutdown or on a schedule. Every
+  write needs `confirm=true` and is read back. The `task_scheduler` tool domain turns them off.
 
 ### Fixed
 - File Station request errors no longer contain the DSM session id.
