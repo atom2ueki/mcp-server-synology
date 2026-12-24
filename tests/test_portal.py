@@ -20,6 +20,7 @@ import portal.accounts as accounts  # noqa: E402
 from api_keys import ApiKeyMiddleware  # noqa: E402
 from nas_store import NasStore  # noqa: E402
 from portal import COOKIE, Portal  # noqa: E402
+from secure_store import StoreError  # noqa: E402
 
 BASE = "http://127.0.0.1:8765"
 PASSWORD = "correct horse"
@@ -497,13 +498,21 @@ class TestReview:
             server._get_base_url({"nas_name": "home"})
         assert server.sessions == {}
 
-    def test_default_nas_and_session_survive_a_note(self, site):
+    def test_default_nas_and_session_survive_a_note(self, site, monkeypatch):
         for nas in (HOME, self.OFFICE):
             site.ok("POST", "nas", nas)
         site.ok("PUT", "nas/home", {**HOME, "password": "", "note": "x", "write_paths": ["/a"]})
         assert FakeDsm.logouts.count(f"sid-{HOME['url']}") == 2  # the two login checks
         assert site.server._get_base_url({}) == HOME["url"]
         assert site.config.file_station_write_paths_for(HOME["url"]) == ("/a",)
+        # Down or being edited: an error, never another NAS.
+        with monkeypatch.context() as patch:
+            refused = {"success": False, "error": {"code": 1}}
+            patch.setattr(FakeDsm, "login", lambda *a, **k: refused)
+            site.server.sessions.pop(HOME["url"])
+            with pytest.raises(RuntimeError, match="use home; pass nas_name .*office"):
+                site.server._get_base_url({})
+            assert site.server._confirmation_target("delete", {}) == HOME["url"]
         # A full reconnect puts its session last, and it is still the default.
         site.ok("PUT", "nas/home", {**HOME, "username": "other"})
         assert list(site.server.sessions)[0] == self.OFFICE["url"]
@@ -649,6 +658,25 @@ def test_forgotten_auth_never_logs_in_again(monkeypatch):
     assert auth.relogin("old") is False
 
 
+def test_removal_during_a_renewal_wins(monkeypatch):
+    from auth import synology_auth
+
+    auth = synology_auth.SynologyAuth("http://gone.lan")
+    auth._credentials = ("mcp", "x")
+    auth.on_relogin = lambda *a: pytest.fail("the removed session came back")
+    ended = []
+
+    def login(*args, **kwargs):
+        auth.forget()  # the portal removes the NAS while DSM answers
+        auth._credentials = ("mcp", "x")
+        return {"success": True, "data": {"sid": "late"}}
+
+    monkeypatch.setattr(auth, "login_with_session", login)
+    monkeypatch.setattr(auth, "logout", ended.append)
+    assert auth.relogin("old") is False
+    assert ended == ["late"] and auth._credentials is None
+
+
 class TestKeys:
     def test_create_require_revoke(self, site):
         site.ok("POST", "nas", HOME)
@@ -683,7 +711,93 @@ class TestKeys:
         assert not any(secret in log for secret in ("secret-pw", PASSWORD, token))
 
 
+class TestRaces:
+    """What another request or the command line does in the middle of a change."""
+
+    def test_a_request_that_waited_needs_its_session_still(self, site):
+        real, seen = site.portal.account.session_user, []
+
+        def ended_while_waiting(token):
+            seen.append(token)
+            return real(token) if len(seen) == 1 else None
+
+        site.portal.account.session_user = ended_while_waiting
+        body = {"name": "x", "profile": "full", "nas": None}
+        assert site.call("POST", "keys", body).status_code == 401
+        assert len(seen) == 2 and site.portal.keys.entries() == []
+
+    def test_password_change_does_not_undo_a_reset(self, site, monkeypatch):
+        account = site.portal.account
+        real = account._record
+
+        def reset_meanwhile(*args):
+            account.reset()
+            return real(*args)
+
+        monkeypatch.setattr(account, "_record", reset_meanwhile)
+        body = {"current": PASSWORD, "new": PASSWORD + "2"}
+        assert site.call("POST", "password", body).status_code == 403
+        assert account.needs_setup()
+
+    def test_sign_in_with_a_password_that_just_changed(self, site):
+        account = site.portal.account
+        old = account.verify("tony", PASSWORD)
+        account.change_password(PASSWORD, PASSWORD + "2")
+        assert account.session_user(account.open_session(old)) is None
+
+    def test_import_can_be_repeated_when_keys_cannot_be_changed(self, site, monkeypatch):
+        TestReview().env(site, monkeypatch)
+        body = {"name": "default", "new_name": "home"}
+
+        def broken(*args):
+            raise StoreError("disk full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(site.portal.keys, "rename_nas", broken)
+            assert site.call("POST", "nas/import", body).status_code == 500
+        assert site.config.nas_store.entries() == {}
+        site.ok("POST", "nas/import", body)
+
+    def test_write_paths_are_checked_before_the_login(self, site):
+        before = len(FakeDsm.logins)
+        bad = {**HOME, "write_paths": ["relative"]}
+        assert site.call("POST", "nas", bad).status_code == 400
+        assert len(FakeDsm.logins) == before
+
+
 class TestActivity:
+    def test_a_refused_twin_does_not_hide_an_unfinished_call(self, site):
+        def record(outcome, **extra):
+            site.server.audit.record(
+                tool="delete", arguments={"path": "/a/b"}, risk="destructive",
+                outcome=outcome, duration_ms=None, extra=extra,
+            )  # fmt: skip
+
+        record("started", call="1")
+        record("rejected_by_key")
+        record("started", call="2")
+        record("ok", call="2")
+        shown = [entry["outcome"] for entry in site.ok("GET", "activity")["entries"]]
+        assert shown[:-1] == ["ok", "rejected_by_key", "started"]  # the last is the setup
+
+    def test_filler_does_not_hide_who_was_deleted(self, site, monkeypatch):
+        monkeypatch.setattr(site.config, "confirm_mode", "off")
+        server = site.server
+        tool, _ = server._tool_registry["synology_delete_user"]
+
+        async def handler(arguments):
+            return [types.TextContent(type="text", text="done")]
+
+        server._tool_registry["synology_delete_user"] = (tool, handler)
+        site.ok("POST", "nas", HOME)
+        filler = {f"x{i}": "y" * 500 for i in range(100)}
+        asyncio.run(server._dispatch_tool("synology_delete_user", {**filler, "name": "bob"}))
+        records = [json.loads(line) for line in server.audit.path.read_text().splitlines()]
+        ours = [entry for entry in records if entry["tool"] == "synology_delete_user"]
+        assert [entry["outcome"] for entry in ours] == ["started", "ok"]
+        assert all(entry["args"]["name"] == "bob" for entry in ours)
+        assert ours[0]["call"] == ours[1]["call"]
+
     def test_shows_who_did_what_newest_first(self, site):
         site.ok("POST", "nas", HOME)
         record = site.server.audit.record

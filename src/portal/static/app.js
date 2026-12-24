@@ -307,8 +307,9 @@ function keyForm() {
       if (limited && !nas.length) throw new Error("Choose at least one NAS.");
       const name = f.name.value.trim();
       const { token } = await api("POST", "keys", { name, profile: f.profile.value, nas });
-      await load();
+      // First: the token cannot be shown again if refreshing the page fails.
       showKey(box, close, name, token);
+      load().catch(() => {});
     }, close);
   });
 }

@@ -105,6 +105,9 @@ class SynologyAuth:
         # Serializes relogin() so concurrent DSM-119 recoveries don't each open a
         # separate session (which would leak the orphaned SIDs on the NAS).
         self._relogin_lock = threading.Lock()
+        # Makes forget() and the end of a relogin() exclude each other.
+        self._state_lock = threading.Lock()
+        self._forgotten = False
         # Register this instance for cross-module discovery (see _AUTH_REGISTRY).
         # A one-off login check must not take the place of the live session's.
         if register:
@@ -281,6 +284,9 @@ class SynologyAuth:
         if not self._credentials:
             return False
         with self._relogin_lock:
+            credentials = self._credentials
+            if self._forgotten or not credentials:
+                return False
             # Another thread already recovered the session under the lock.
             if (
                 stale_session_id is not None
@@ -288,7 +294,7 @@ class SynologyAuth:
                 and self.current_session_id != stale_session_id
             ):
                 return True
-            username, password = self._credentials
+            username, password = credentials
             # Reuse the cached device token when available: DSM treats us as
             # a trusted device and won't require OTP. If we never had one
             # (the initial login didn't use enable_device_token), this falls
@@ -300,20 +306,40 @@ class SynologyAuth:
                 device_id=self._cached_device_id,
             )
             success = bool(result.get("success"))
-            if success and self.on_relogin is not None:
-                # Notify the caller so it can resync cached session state with the
-                # new SID. A callback failure must never break the relogin path.
-                try:
-                    self.on_relogin(self.base_url, self.current_session_id, self.current_syno_token)
-                except Exception as exc:  # pragma: no cover - defensive
-                    logger.warning("on_relogin callback failed for %s: %s", self.base_url, exc)
+            with self._state_lock:
+                forgotten = self._forgotten
+                if forgotten:
+                    # The account was removed while DSM answered; the login
+                    # above has just put its credentials back.
+                    self._clear()
+                elif success and self.on_relogin is not None:
+                    # Notify the caller so it can resync cached session state with the
+                    # new SID. A callback failure must never break the relogin path.
+                    try:
+                        self.on_relogin(
+                            self.base_url, self.current_session_id, self.current_syno_token
+                        )
+                    except Exception as exc:  # pragma: no cover - defensive
+                        logger.warning("on_relogin callback failed for %s: %s", self.base_url, exc)
+            if forgotten:
+                if success:
+                    self.logout(result["data"]["sid"])
+                return False
             return success
 
-    def forget(self) -> None:
-        """Never log in again by itself, even if DSM did not confirm the logout."""
+    def _clear(self) -> None:
         self.on_relogin = None
         self._credentials = None
         self.current_device_id = self._cached_device_id = None
+
+    def forget(self) -> None:
+        """Never log in again by itself, even if a login is running right now.
+
+        Once this returns, `on_relogin` is not called any more.
+        """
+        with self._state_lock:
+            self._forgotten = True
+            self._clear()
         if _AUTH_REGISTRY.get(self.base_url) is self:
             del _AUTH_REGISTRY[self.base_url]
 

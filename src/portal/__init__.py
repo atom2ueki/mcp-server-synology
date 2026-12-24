@@ -25,6 +25,7 @@ from api_keys import PROFILES
 from config import config
 from nas_accounts import LoginRefusedError, check_login
 from nas_store import NAME_RULE, clean_url, usable_name
+from paths import normalize_roots
 from portal.accounts import SESSION_SECONDS, DeniedError, PortalAccount, Throttle
 from secure_store import StoreError
 
@@ -182,6 +183,9 @@ class Portal:
                     raise ProblemError(401, "Sign in first")
                 if needs_session and request.method != "GET":
                     async with self._changing:
+                        # Again: the change it waited for may have ended the session.
+                        if not self._user(request):
+                            raise ProblemError(401, "Sign in first")
                         result = await action(request, body)
                 else:
                     result = await action(request, body)
@@ -266,11 +270,11 @@ class Portal:
             self.throttle.succeeded(address)
             return result
 
-    def _with_session(self, request: Request) -> Response:
+    def _with_session(self, request: Request, admin: dict[str, str]) -> Response:
         response = self._answer({})
         response.set_cookie(
             COOKIE,
-            self.account.open_session(),
+            self.account.open_session(admin),
             max_age=SESSION_SECONDS,
             path="/portal",
             httponly=True,
@@ -281,19 +285,22 @@ class Portal:
 
     async def _setup(self, request: Request, body: dict[str, Any]) -> Response:
         code, username, password = (_text(body, k) for k in ("code", "username", "password"))
-        await self._guarded(request, lambda: self.account.create(code, username, password))
+        admin = await self._guarded(
+            request, lambda: self.account.create(code, username, password)
+        )
         self._record("setup", {"username": username})
-        return self._with_session(request)
+        return self._with_session(request, admin)
 
     async def _login(self, request: Request, body: dict[str, Any]) -> Response:
         username, password = _text(body, "username"), _text(body, "password")
 
-        def attempt() -> None:
-            if not self.account.verify(username, password):
+        def attempt() -> dict[str, str]:
+            admin = self.account.verify(username, password)
+            if not admin:
                 raise DeniedError("Wrong user name or password")
+            return admin
 
-        await self._guarded(request, attempt)
-        return self._with_session(request)
+        return self._with_session(request, await self._guarded(request, attempt))
 
     async def _logout(self, request: Request, body: dict[str, Any]) -> Response:
         self.account.close_session(request.cookies.get(COOKIE, ""))
@@ -303,9 +310,9 @@ class Portal:
 
     async def _password(self, request: Request, body: dict[str, Any]) -> Response:
         current, new = _text(body, "current"), _text(body, "new")
-        await self._guarded(request, lambda: self.account.change_password(current, new))
+        admin = await self._guarded(request, lambda: self.account.change_password(current, new))
         self._record("password", {})
-        return self._with_session(request)
+        return self._with_session(request, admin)
 
     # -- overview ---------------------------------------------------------
 
@@ -408,6 +415,8 @@ class Portal:
             raise ProblemError(400, f"There is already a NAS named {name}")
         url = self._check_address(_text(body, "url"))
         password, verify_ssl = _text(body, "password"), _flag(body, "verify_ssl")
+        # Before the login, which uses up a 2FA code.
+        write_paths = normalize_roots(_names(body, "write_paths"))
         device_id, _ = await asyncio.to_thread(
             check_login,
             url,
@@ -423,7 +432,7 @@ class Portal:
             password=password,
             verify_ssl=verify_ssl,
             device_id=device_id,
-            write_paths=_names(body, "write_paths"),
+            write_paths=list(write_paths) or None,
             note=_text(body, "note", ""),
         )
         self._record("nas_add", {"name": name, "url": url, "username": username})
@@ -438,6 +447,7 @@ class Portal:
         url = self._check_address(_text(body, "url"), name)
         username, password = _text(body, "username").strip(), _text(body, "password", "")
         verify_ssl = _flag(body, "verify_ssl")
+        write_paths = normalize_roots(_names(body, "write_paths"))
         if not password:
             # Otherwise someone at an open portal could have the saved password
             # sent to an address of their own.
@@ -468,7 +478,7 @@ class Portal:
             password=password,
             verify_ssl=verify_ssl,
             device_id=device_id,
-            write_paths=_names(body, "write_paths"),
+            write_paths=list(write_paths) or None,
             note=_text(body, "note", ""),
         )
         self._record("nas_edit", {"name": name, "url": url, "username": username})
@@ -507,7 +517,13 @@ class Portal:
             note=old.get("note", ""),
         )
         if from_env:
-            self.keys.rename_nas(old_name, name)
+            try:
+                self.keys.rename_nas(old_name, name)
+            except Exception:
+                # Or a second try would find the name taken, and a restart use
+                # the stored account while limited keys still name the old one.
+                config.nas_store.remove(name)
+                raise
         else:
             config.overridden_nas.add(name)
         self._record("nas_import", {"name": name, "from": old_name})

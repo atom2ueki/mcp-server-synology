@@ -609,7 +609,7 @@ class SynologyMCPServer:
         name = arguments.get("nas_name")
         if name:
             return self.nas_name_map.get(name) not in self.sessions
-        return not self.sessions
+        return self._default_url() not in self.sessions
 
     def connect_nas(self, name: str) -> None:
         """Log in to a configured NAS now. Blocking; raises when DSM refuses."""
@@ -646,8 +646,12 @@ class SynologyMCPServer:
             config.activate_stored_nas(name)
 
     def _close_session(self, url: str) -> None:
-        session_id = self.sessions.pop(url, None)
         auth = self.auth_instances.pop(url, None)
+        if auth is not None:
+            # First, or a session renewal that is running could register its
+            # result after the lines below.
+            auth.forget()
+        session_id = self.sessions.pop(url, None)
         self.syno_tokens.pop(url, None)
         for inst_dict in self._service_instance_dicts():
             inst_dict.pop(url, None)
@@ -656,19 +660,22 @@ class SynologyMCPServer:
                 auth.logout(session_id)
             except Exception as exc:
                 logger.warning("Could not end the DSM session on %s: %s", url, exc)
-        if auth is not None:
-            auth.forget()
 
-    def _default_url(self) -> str:
-        """The connected NAS for calls that name none: the first one configured.
+    def _default_url(self) -> Optional[str]:
+        """The NAS for calls that name none: the first one configured.
 
-        Not the first session, whose order changes whenever one reconnects.
+        Also while it is not connected. Falling back to the next one would let
+        an upload land on another NAS whenever the first is down or being
+        edited. Only with AUTO_LOGIN=false, where the user picks what is
+        connected, is it the first connected one.
         """
-        for entry in config.nas_configs.values():
-            url = str(entry["base_url"]).rstrip("/")
-            if url in self.sessions:
-                return url
-        return next(iter(self.sessions))
+        urls = [
+            str(config.get_synology_config(name)["base_url"]).rstrip("/")
+            for name in self._configured_nas_names()
+        ]
+        if config.auto_login and urls:
+            return urls[0]
+        return next((url for url in (*urls, *self.sessions) if url in self.sessions), None)
 
     @staticmethod
     def _write_error(code: str, exc: ValueError) -> "ToolFailureError":
@@ -701,7 +708,8 @@ class SynologyMCPServer:
         """
         if base_url is None:
             base_url = await self._base_url_for(arguments)
-        return base_url, self._get_filestation(base_url)
+        # In a thread too: it waits while the portal reconnects this NAS.
+        return base_url, await asyncio.to_thread(self._get_filestation, base_url)
 
     def _get_filestation(self, base_url: str) -> SynologyFileStation:
         """Get or create FileStation instance for a base URL."""
@@ -1016,8 +1024,8 @@ class SynologyMCPServer:
                 target = config.get_synology_config().get("base_url")
         elif arguments.get("base_url"):
             target = arguments["base_url"]
-        elif getattr(self, "sessions", {}):
-            target = self._default_url()
+        elif default := self._default_url():
+            target = default
         elif len(config.nas_configs) == 1 or not config.nas_configs:
             target = config.get_synology_config().get("base_url")
         else:
@@ -1128,6 +1136,13 @@ class SynologyMCPServer:
         except KeyError:
             self._record_audit(name, arguments, "unknown_tool", Risk.DESTRUCTIVE, None)
             raise ValueError(f"Unknown tool: {name}")
+        # The audit trail keeps the first arguments of an oversized call, so
+        # undeclared filler must not come before the ones that matter.
+        declared = (tool.input_schema or {}).get("properties", {})
+        arguments = {
+            **{key: arguments[key] for key in declared if key in arguments},
+            **arguments,
+        }
         client = current_client.get()
         if client is not None:
             if not self._client_may_use(client, tool):
@@ -1172,6 +1187,7 @@ class SynologyMCPServer:
                 f"'{restricted[0]}' does not allow",
             )
         confirmation = "none"
+        call_id = uuid4().hex  # ties the outcome of this call to its intent
         execution_arguments = arguments
         if risk is Risk.DESTRUCTIVE:
             try:
@@ -1211,7 +1227,7 @@ class SynologyMCPServer:
                     duration_ms=None,
                     risk=risk.value,
                     event="tool_intent",
-                    extra={"confirmation": confirmation, "resolved_nas": target},
+                    extra={"call": call_id, "confirmation": confirmation, "resolved_nas": target},
                     required=True,
                 )
             except AuditUnavailableError as exc:
@@ -1235,21 +1251,21 @@ class SynologyMCPServer:
             # Work already handed to a thread or to DSM may still take effect.
             self._record_audit(
                 name, arguments, "cancelled", risk, started,
-                extra={"confirmation": confirmation},
+                extra={"call": call_id, "confirmation": confirmation},
             )
             raise
         except Exception as exc:
             self._record_audit(
                 name, arguments, "error", risk, started,
                 error=f"{type(exc).__name__}: {exc}",
-                extra={"confirmation": confirmation},
+                extra={"call": call_id, "confirmation": confirmation},
             )
             raise
         failure = self._returned_failure(result)
         self._record_audit(
             name, arguments, "error" if failure is not None else "ok", risk, started,
             error=json.dumps(redact(failure.get("error", failure))) if failure is not None else "",
-            extra={"confirmation": confirmation},
+            extra={"call": call_id, "confirmation": confirmation},
         )
         return result
 
@@ -1325,7 +1341,7 @@ class SynologyMCPServer:
         Accepts either:
           - base_url: a full URL like http://10.0.0.51:5000
           - nas_name: a key from settings.json like 'nas1', 'nas2'
-        Falls back to the first connected NAS if neither is provided.
+        Falls back to `_default_url` if neither is provided.
         """
         # Try nas_name first
         nas_name = arguments.get("nas_name")
@@ -1388,13 +1404,21 @@ class SynologyMCPServer:
         if base_url:
             return base_url.rstrip("/")
 
-        # Fall back to the first connected NAS
-        if self.sessions:
-            return self._default_url()
-        # The only NAS may have been down when the server started.
+        default = self._default_url()
+        if default and (default in self.sessions or not allow_login):
+            return default
         names = self._configured_nas_names()
-        if allow_login and config.auto_login and len(names) == 1:
-            return self._get_base_url({"nas_name": names[0]})
+        if default and names:
+            # It may have been down when the server started.
+            try:
+                return self._get_base_url({"nas_name": names[0]})
+            except Exception as exc:
+                if len(names) == 1:
+                    raise
+                raise RuntimeError(
+                    f"{exc} Calls without nas_name use {names[0]}; "
+                    f"pass nas_name for another NAS ({', '.join(names[1:])})."
+                ) from exc
 
         raise Exception("No nas_name or base_url provided and no active sessions.")
 

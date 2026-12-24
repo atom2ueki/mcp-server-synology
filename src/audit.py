@@ -66,6 +66,7 @@ def is_secret_key(name: str) -> bool:
 # a whole payload; the trail records that it was written, not a copy of it.
 MAX_VALUE_CHARS = 512
 MAX_ARGS_CHARS = 16_000
+MAX_ARG_CHARS = 2_000  # each, once the whole is over that limit
 
 # Credentials embedded in a URL (ftp://user:pass@host, https://token@host). The
 # Download Station and reverse-proxy tools accept such URIs verbatim.
@@ -160,17 +161,28 @@ def _tail(path: Path, max_bytes: int = 16 * 1024 * 1024) -> list[bytes]:
     return lines[1:] if start else lines
 
 
-def _bounded(value: Any) -> Any:
-    """Redacted arguments, or their outline when a client sent very many.
+def _bounded(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Redacted arguments, cut to a size one record may have.
 
     Each string is already cut, but not their number, and one huge line would
-    push the records before it out of sight.
+    push the records before it out of sight. The first arguments are kept, so
+    the caller puts the ones that say what was touched in front.
     """
-    size = len(json.dumps(value, ensure_ascii=False))
+    size = len(json.dumps(arguments, ensure_ascii=False))
     if size <= MAX_ARGS_CHARS:
-        return value
-    keys = list(value)[:20] if isinstance(value, dict) else []
-    return {"omitted_chars": size, "keys": [str(key)[:64] for key in keys]}
+        return arguments
+    kept: dict[str, Any] = {}
+    room = MAX_ARGS_CHARS
+    for key, value in arguments.items():
+        text = json.dumps(value, ensure_ascii=False)
+        if len(text) > MAX_ARG_CHARS:
+            value = f"{text[:MAX_ARG_CHARS]}...({len(text)} chars)"
+        room -= len(json.dumps({key[:64]: value}, ensure_ascii=False))
+        if room < 0:
+            break
+        kept[key[:64]] = value
+    kept["_shortened_from_chars"] = size
+    return kept
 
 
 class AuditLog:
@@ -302,17 +314,26 @@ class AuditLog:
 
         An intent record is left out once the outcome of its call is known.
         """
+        if not self.path.parent.is_dir():
+            return []
+        # Both under the lock of the writers: a rotation in between would show
+        # the same file twice.
+        with self._lock, FileLock(str(self.path) + ".lock", timeout=5, mode=0o600):
+            tails = [_tail(self.path), _tail(self.path.with_name(f"{self.path.name}.1"))]
         found: list[dict[str, Any]] = []
         finished: Counter[str] = Counter()
-        for path in (self.path, self.path.with_name(f"{self.path.name}.1")):
-            for line in reversed(_tail(path)):
+        for lines in tails:
+            for line in reversed(lines):
                 try:
                     entry = json.loads(line)
                 except ValueError:
                     continue
                 if not isinstance(entry, dict):
                     continue
-                call = json.dumps([entry.get(k) for k in ("run", "tool", "args")], sort_keys=True)
+                # Records from before there was a call id are matched by content.
+                call = entry.get("call") or json.dumps(
+                    [entry.get(k) for k in ("run", "tool", "args")], sort_keys=True
+                )
                 if entry.get("outcome") != "started":
                     finished[call] += 1
                 elif finished[call]:

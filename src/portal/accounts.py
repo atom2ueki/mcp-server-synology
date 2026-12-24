@@ -80,7 +80,7 @@ class PortalAccount:
 
         return self._store.update(change)
 
-    def create(self, code: str, username: str, password: str) -> None:
+    def create(self, code: str, username: str, password: str) -> dict[str, str]:
         username = username.strip()
         if not username or len(username) > 60 or not username.isprintable():
             raise ValueError("Choose a user name of 1-60 characters")
@@ -105,6 +105,7 @@ class PortalAccount:
             data["admin"] = admin
 
         self._store.update(change)
+        return admin
 
     def reset(self) -> None:
         def change(data: dict[str, Any]) -> None:
@@ -130,30 +131,38 @@ class PortalAccount:
             "hash": base64.b64encode(digest).decode(),
         }
 
-    def verify(self, username: str, password: str) -> bool:
+    def verify(self, username: str, password: str) -> Optional[dict[str, str]]:
+        """The account these belong to, for `open_session`; None if they are wrong."""
         admin = self._admin()
         if not admin or len(password) > 1000:
-            return False
+            return None
         with self._hashing:
             digest = _scrypt(password, base64.b64decode(admin["salt"]))
         # Both checked every time, so the answer does not tell which was wrong.
         same_password = hmac.compare_digest(digest, base64.b64decode(admin["hash"]))
         same_name = hmac.compare_digest(username.strip().encode(), admin["username"].encode())
-        return same_password and same_name
+        return admin if same_password and same_name else None
 
-    def change_password(self, current: str, new: str) -> None:
-        username = self.username or ""
-        if not self.verify(username, current):
+    def change_password(self, current: str, new: str) -> dict[str, str]:
+        old = self.verify(self.username or "", current)
+        if not old:
             raise DeniedError("The current password is wrong")
         self._check_new_password(new)
-        admin = self._record(username, new)
-        self._store.update(lambda data: data.update(admin=admin))
+        admin = self._record(old["username"], new)
+
+        def change(data: dict[str, Any]) -> None:
+            # `portal reset` may have removed the account since the check.
+            if data.get("admin") != old:
+                raise DeniedError("The account was changed in the meantime")
+            data["admin"] = admin
+
+        self._store.update(change)
+        return admin
 
     # -- sessions ---------------------------------------------------------
 
-    def open_session(self) -> str:
-        admin = self._admin()
-        assert admin is not None
+    def open_session(self, admin: dict[str, str]) -> str:
+        """A session for the account that was checked, even if it changed since."""
         token = secrets.token_urlsafe(32)
         now = time.monotonic()
         with self._lock:

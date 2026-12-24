@@ -43,6 +43,10 @@
   failed until another tool renewed the session.
 
 ### Changed
+- **A call without `nas_name` always uses the first configured NAS** — it used to go to the oldest
+  session, so an upload could land on another NAS when the first was down. Such a call now logs in
+  to the first one again or fails, naming the others. `AUTO_LOGIN=false` is unchanged: the first
+  connected NAS.
 - **The usage skill is replaced by an Agent usage section in the README** — `skills/synology-nas/`
   is removed. Its tool-selection, targeting/auth, path, destructive-confirmation and Container
   Manager rules now live in the README's "Agent usage" section, and the most important ones are in
