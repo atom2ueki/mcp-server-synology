@@ -1601,7 +1601,8 @@ class SynologyMCPServer:
                 return filestation.upload_file(source, path, cancelled.is_set)
 
         # A client that gave up waiting may retry while its first call still sends.
-        target = (base_url, path)
+        # Normalized as it will be sent: one name can be spelled in several ways.
+        target = (base_url, filestation._format_path(path))
         if target in self._uploads:
             raise ValueError(f"An upload to {path} is already running")
         self._uploads.add(target)

@@ -817,7 +817,7 @@ class SynologyFileStation:
                 raise FileExistsError(f"Destination path already exists: {formatted_path}")
             raise Exception(f"Upload failed with error: {error_code}")
 
-        uploaded = self._uploaded_file_info(formatted_path)
+        uploaded = self._uploaded_file_info(formatted_path, cancelled)
         if uploaded.get("type") != "file" or uploaded.get("size") != size:
             raise IOError(
                 f"Uploaded byte count does not match the source: {formatted_path} has "
@@ -830,13 +830,13 @@ class SynologyFileStation:
             )
         return {"success": True, "path": formatted_path, "size": size}
 
-    def _uploaded_file_info(self, path: str) -> Dict[str, Any]:
+    def _uploaded_file_info(self, path: str, cancelled: Callable[[], bool]) -> Dict[str, Any]:
         """Look up a file DSM just accepted, giving a busy NAS a few chances."""
         for delay in (*self.UPLOAD_VERIFY_DELAYS, None):
             try:
                 return self.get_file_info(path)
             except Exception as exc:
-                if delay is None:
+                if delay is None or cancelled():
                     raise IOError(
                         f"DSM accepted the upload, but {path} could not be verified "
                         f"({exc}); check it before retrying"

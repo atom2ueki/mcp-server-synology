@@ -287,6 +287,15 @@ class TestUpload:
             upload(dsm, tmp_path / "f", "/videos/a.mp4")
         assert "_sid=***" in str(caught.value)
 
+    def test_verification_is_not_retried_for_a_cancelled_call(self, dsm, tmp_path):
+        dsm.failing_gets = 9
+        (tmp_path / "f").write_bytes(b"x")
+        with open(tmp_path / "f", "rb") as source, pytest.raises(IOError, match="accepted"):
+            SynologyFileStation(dsm.url, "SID").upload_file(
+                source, "/videos/a.mp4", lambda: bool(dsm.uploads)
+            )
+        assert dsm.failing_gets == 8
+
     def test_no_answer_after_sending_warns_the_file_may_exist(self, dsm, tmp_path, monkeypatch):
         monkeypatch.setattr(SynologyFileStation, "UPLOAD_TIMEOUT", 0.3)
         release = threading.Event()
@@ -374,13 +383,16 @@ class TestServer:
 
         server = self._server(monkeypatch, dsm, root)
         monkeypatch.setattr(
-            server, "_get_filestation", lambda url: SimpleNamespace(upload_file=slow_upload)
+            server, "_get_filestation", lambda url: SimpleNamespace(
+                upload_file=slow_upload, _format_path=SynologyFileStation(url, "SID")._format_path
+            ),
         )
         outcomes = []
         monkeypatch.setattr(
             server, "_record_audit", lambda name, args, outcome, *a, **k: outcomes.append(outcome)
         )
-        call = {"source": "show/a.mp4", "path": "/videos/a.mp4"}
+        call = {"source": "show/a.mp4", "path": "/videos/caf\u00e9.mp4"}
+        retry = {**call, "path": "/videos/cafe\u0301.mp4"}  # the same name, spelled differently
 
         async def scenario():
             task = asyncio.create_task(server._dispatch_tool("upload_file", call))
@@ -389,7 +401,7 @@ class TestServer:
             with pytest.raises(asyncio.CancelledError):
                 await task
             with pytest.raises(ValueError, match="already running"):
-                await server._dispatch_tool("upload_file", call)
+                await server._dispatch_tool("upload_file", retry)
             release.set()
             while server._uploads:
                 await asyncio.sleep(0.01)
@@ -406,15 +418,20 @@ class TestServer:
 
 
 @pytest.mark.asyncio
-async def test_an_upload_does_not_hold_up_other_xiaozhi_messages(monkeypatch):
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_xiaozhi_uploads_run_beside_other_messages_until_disconnect(monkeypatch, disconnect):
     import multiclient_bridge as mod
 
     bridge = mod.MCPBridge("wss://endpoint.test/mcp/", "tok")
-    sent, release = [], asyncio.Event()
+    sent, release, stopped = [], asyncio.Event(), []
 
     async def handle(message, client_type):
         if "upload_file" in message:
-            await release.wait()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                stopped.append(True)
+                raise
         return message
 
     upload_call = json.dumps({"method": "tools/call", "params": {"name": "upload_file"}})
@@ -433,8 +450,11 @@ async def test_an_upload_does_not_hold_up_other_xiaozhi_messages(monkeypatch):
         async def __anext__(self):
             for message in self.messages:
                 return message
-            release.set()
-            await asyncio.gather(*bridge._upload_tasks)
+            if disconnect:
+                await asyncio.sleep(0.01)  # the upload is under way
+            else:
+                release.set()
+                await asyncio.gather(*bridge._upload_tasks)
             bridge.shutdown_event.set()
             raise StopAsyncIteration
 
@@ -450,4 +470,5 @@ async def test_an_upload_does_not_hold_up_other_xiaozhi_messages(monkeypatch):
     monkeypatch.setattr(bridge, "_handle_message", handle)
     monkeypatch.setattr(mod.websockets, "connect", connect)
     await asyncio.wait_for(bridge._xiaozhi_client(), timeout=5)
-    assert sent == [ping, upload_call]
+    assert sent == ([ping] if disconnect else [ping, upload_call])
+    assert stopped == ([True] if disconnect else [])

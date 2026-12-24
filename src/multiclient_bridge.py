@@ -457,6 +457,11 @@ class MCPBridge:
                 logger.error(f"🤖 Xiaozhi connection error: {e}")
                 consecutive_failures += 1
             finally:
+                # Nobody is left to answer, and they would keep the upload threads.
+                uploads = list(self._upload_tasks)
+                for task in uploads:
+                    task.cancel()
+                await asyncio.gather(*uploads, return_exceptions=True)
                 # Ensure websocket is properly closed.
                 #
                 # No `.closed` guard: that attribute belonged to the legacy
