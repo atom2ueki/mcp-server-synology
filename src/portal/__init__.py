@@ -479,7 +479,10 @@ class Portal:
             password=password,
             verify_ssl=verify_ssl,
             device_id=device_id,
-            write_paths=list(write_paths) or None,
+            # An imported entry may lift the global limit; the form shows both as empty.
+            write_paths=list(write_paths) or (
+                [] if old["filestation_write_paths"] == () else None
+            ),
             note=_text(body, "note", ""),
         )
         self._record("nas_edit", {"name": name, "url": url, "username": username})

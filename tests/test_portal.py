@@ -889,6 +889,12 @@ def test_import_keeps_an_empty_write_limit(site, monkeypatch):
     }  # fmt: skip
     site.ok("POST", "nas/import", {"name": "attic"})
     assert site.config.file_station_write_paths_for("http://attic.lan") == ()
+    edit = {"url": "http://attic.lan", "username": "mcp", "verify_ssl": True, "note": "x"}
+    site.ok("PUT", "nas/attic", {**edit, "write_paths": []})
+    assert site.config.file_station_write_paths_for("http://attic.lan") == ()
+    site.ok("PUT", "nas/attic", {**edit, "write_paths": ["/a"]})
+    site.ok("PUT", "nas/attic", {**edit, "write_paths": []})
+    assert site.config.file_station_write_paths_for("http://attic.lan") == ("/media",)
 
 
 def test_manual_mode_keeps_the_oldest_session(site, monkeypatch):
