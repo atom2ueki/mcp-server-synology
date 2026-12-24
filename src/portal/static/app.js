@@ -289,20 +289,21 @@ function copyBox(text, label) {
 }
 
 function keyForm() {
+  const usable = data.nas.filter((nas) => nas.source !== "unused");
   dialog("Create an API key", "Make one for each client, so you can revoke one without touching the others.", (close, box) => {
-    const units = el("div", { hidden: true, className: "units" }, data.nas.map((nas) => check(nas.name, "nas-" + nas.name, false)));
+    const units = el("div", { hidden: true, className: "units" }, usable.map((nas) => check(nas.name, "nas-" + nas.name, false)));
     return form([
       field("Client", "name", { required: true, placeholder: "Claude on my Mac", autocomplete: "off" }, "Shown in the audit trail."),
       el("fieldset", {}, el("legend", {}, "It may do"),
         ["no_destructive", "read_only", "full"].map((profile, index) => el("label", { className: "check" },
           el("input", { type: "radio", name: "profile", value: profile, checked: index === 0 }),
           el("span", {}, PROFILES[profile][0], el("br"), el("span", { className: "hint" }, PROFILES[profile][1]))))),
-      data.nas.length > 1 && el("fieldset", {}, el("legend", {}, "It may use"),
+      usable.length > 1 && el("fieldset", {}, el("legend", {}, "It may use"),
         el("label", { className: "check" }, el("input", { type: "checkbox", name: "every", checked: true, onchange: (event) => { units.hidden = event.target.checked; } }),
           el("span", {}, "Every NAS, including ones added later")), units),
     ], "Create key", async (f) => {
       const limited = f.every && !f.every.checked;
-      const nas = limited ? data.nas.map((item) => item.name).filter((name) => f["nas-" + name].checked) : null;
+      const nas = limited ? usable.map((item) => item.name).filter((name) => f["nas-" + name].checked) : null;
       if (limited && !nas.length) throw new Error("Choose at least one NAS.");
       const name = f.name.value.trim();
       const { token } = await api("POST", "keys", { name, profile: f.profile.value, nas });

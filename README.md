@@ -512,7 +512,7 @@ MCP_DISABLED_TOOL_DOMAINS=container,nfs
 
 Withheld means absent from `tools/list` and uncallable, same as a profile. The two filters compose: a tool must pass both. An unknown domain name aborts startup rather than silently filtering nothing, so a typo cannot leave the domain exposed.
 
-Two cautions. Disabling `session` also removes `synology_login`/`synology_logout`. Those are registered whenever auto-login is off **or** no credentials are stored, so the breakage is broader than it looks: a default `AUTO_LOGIN` deployment with no stored credentials is fully bricked too. Leave `session` out unless you know you want that. And disabling a domain is not a safety measure against a destructive tool in it — that is what the profiles and the confirmation gate are for.
+Two cautions. Disabling `session` also removes `synology_login`/`synology_logout`. Those are registered whenever auto-login is off **or** no credentials are stored (over HTTP with the [web portal](#️-web-portal), only when auto-login is off), so the breakage is broader than it looks: a default `AUTO_LOGIN` deployment with no stored credentials is fully bricked too. Leave `session` out unless you know you want that. And disabling a domain is not a safety measure against a destructive tool in it — that is what the profiles and the confirmation gate are for.
 
 The case this exists for is a NAS where part of the stack is managed elsewhere and the Container Manager tools are an expensive, disruptive reach into it — see the note below.
 
@@ -829,8 +829,8 @@ The MCP is designed to be driven by an agent. These rules keep tool use predicta
 
 ### Target and auth
 
-- Start with `synology_list_nas` and `synology_status` when the NAS or the session is unclear. With one NAS configured, omit `nas_name` on later calls only once a session exists; with `AUTO_LOGIN=false`, the first call must pass a listed `nas_name` (which starts the lazy login) or call `synology_login`.
-- Auto-login is on by default (`AUTO_LOGIN=true`). Don't call `synology_login` before every request — it is registered only when auto-login is off, or on with no stored credentials (then it is the way to log in from the tool's arguments). If a tool returns an auth error, check `synology_status` first. With stored credentials, fix them or the 2FA material and restart so auto-login can run; with none stored, call `synology_login`.
+- Start with `synology_list_nas` and `synology_status` when the NAS or the session is unclear. With one NAS configured, omit `nas_name`; with `AUTO_LOGIN=false`, the first call must pass a listed `nas_name` (which starts the lazy login) or call `synology_login`.
+- Auto-login is on by default (`AUTO_LOGIN=true`). Don't call `synology_login` before every request — it is registered only when auto-login is off, or on with no stored credentials (then it is the way to log in from the tool's arguments). If a tool returns an auth error, check `synology_status` first. With stored credentials, fix them or the 2FA material and restart so auto-login can run; with none stored, call `synology_login`, or ask the user to add the NAS in the web portal if that tool is not listed.
 - Multiple NAS units: pass `nas_name` (preferred) or `base_url`, never both. Ask which NAS when the request is ambiguous.
 
 ### Pick the aggregate tool

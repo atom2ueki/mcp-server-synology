@@ -473,12 +473,13 @@ class Portal:
         )
         self._record("nas_edit", {"name": name, "url": url, "username": username})
         new = config.nas_store.nas_config(name)
+        running = config.nas_configs[name]
         login = ("base_url", "username", "password", "verify_ssl", "device_id")
-        if all(old[key] == new[key] for key in login) and url in self.server.sessions:
+        if all(running[key] == new[key] for key in login) and url in self.server.sessions:
             # Only a note or a limit changed: leave running calls alone.
             config.activate_stored_nas(name)
             return {}
-        await asyncio.to_thread(self.server.replace_nas, name, old["base_url"])
+        await asyncio.to_thread(self.server.replace_nas, name, running["base_url"])
         return await self._connect_now(name)
 
     async def _import_nas(self, request: Request, body: dict[str, Any]) -> dict[str, Any]:

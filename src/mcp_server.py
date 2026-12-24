@@ -184,6 +184,7 @@ class SynologyMCPServer:
         self.nas_name_map: Dict[str, str] = {}  # nas_name -> base_url
         self._session_locks: Dict[str, threading.RLock] = {}
         self._session_locks_guard = threading.Lock()
+        self._failed_logins: Dict[str, tuple[float, str]] = {}
         self._tool_registry: Dict[str, tuple[types.Tool, Callable]] = {}
         # One id per process, so lines from a restarted server are still
         # attributable to a single run without relying on timestamps.
@@ -462,7 +463,9 @@ class SynologyMCPServer:
                 continue
             self._register_tool(spec)
         # Without a NAS yet, the portal is where one gets added, not a client.
-        waits_for_portal = config.http_enabled and config.portal_enabled
+        waits_for_portal = (
+            config.http_enabled and config.portal_enabled and not config.xiaozhi_enabled
+        )
         if not config.auto_login or not (config.has_synology_credentials() or waits_for_portal):
             for spec in (LOGIN_TOOL, LOGOUT_TOOL):
                 if spec.name in withheld:
@@ -579,12 +582,42 @@ class SynologyMCPServer:
 
         return base_url
 
+    #: Seconds before a call may repeat an on-demand login that failed. Each try
+    #: can take a minute, and DSM blocks an address after a few wrong passwords.
+    LOGIN_RETRY_SECONDS = 60
+
+    def _login_on_demand(self, name: Optional[str], url: str) -> str:
+        """Log in for a tool call. The caller holds the session lock."""
+        failed_at, reason = self._failed_logins.get(url, (0.0, ""))
+        wait = failed_at + self.LOGIN_RETRY_SECONDS - time.monotonic()
+        if reason and wait > 0:
+            raise RuntimeError(f"{reason} Next try in {round(wait) + 1} seconds.")
+        try:
+            result = self._login_nas(name)
+        except Exception as exc:
+            self._failed_logins[url] = (time.monotonic(), str(exc))
+            raise
+        self._failed_logins.pop(url, None)
+        return result
+
+    def _needs_login(self, tool: types.Tool, arguments: dict) -> bool:
+        """Whether resolving the NAS of this call has to log in first."""
+        if tool.name in self._SESSION_TOOLS or arguments.get("base_url"):
+            return False
+        if "nas_name" not in (tool.input_schema or {}).get("properties", {}):
+            return False
+        name = arguments.get("nas_name")
+        if name:
+            return self.nas_name_map.get(name) not in self.sessions
+        return not self.sessions
+
     def connect_nas(self, name: str) -> None:
         """Log in to a configured NAS now. Blocking; raises when DSM refuses."""
         url = config.get_synology_config(name)["base_url"].rstrip("/")
         with self._session_lock(url):
             self._close_session(url)
             self._login_nas(name if name in config.nas_configs else None)
+            self._failed_logins.pop(url, None)
 
     def disconnect_nas(self, name: str) -> None:
         """Stop using a NAS now: end its session and forget its account."""
@@ -609,6 +642,7 @@ class SynologyMCPServer:
                 if url == old_url:
                     self.nas_name_map.pop(known, None)
             self._close_session(old_url)
+            self._failed_logins.pop(old_url, None)
             config.activate_stored_nas(name)
 
     def _close_session(self, url: str) -> None:
@@ -1190,9 +1224,11 @@ class SynologyMCPServer:
 
         started = time.perf_counter()
         try:
-            if risk is Risk.DESTRUCTIVE and arguments.get("nas_name") and target not in self.sessions:
+            # In a thread: many handlers resolve the NAS on the event loop, where
+            # a login to an unreachable one would stop every other request.
+            if self._needs_login(tool, arguments):
                 resolved = await asyncio.to_thread(self._get_base_url, arguments)
-                if resolved != target:
+                if risk is Risk.DESTRUCTIVE and resolved != target:
                     raise self._confirmation_error(name, "NAS resolution changed after approval; retry with an explicit target.")
             result = await handler(execution_arguments)
         except asyncio.CancelledError:
@@ -1342,7 +1378,7 @@ class SynologyMCPServer:
                         if target_url in self.sessions:
                             self.nas_name_map[nas_name] = target_url
                             return target_url
-                        return self._login_nas(configured_name)
+                        return self._login_on_demand(configured_name, target_url)
             raise Exception(
                 f"NAS '{nas_name}' not found. Available: {list(self.nas_name_map.keys())}"
             )

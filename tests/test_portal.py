@@ -7,6 +7,7 @@ import threading
 import time
 from pathlib import Path
 
+import mcp.types as types
 import pytest
 from starlette.testclient import TestClient
 
@@ -561,6 +562,81 @@ class TestReview:
         for value, expected in (("", True), ("0", False), ("off", False), ("true", True)):
             monkeypatch.setenv("MCP_PORTAL", value)
             assert config_module._env_switch("MCP_PORTAL", default=True) is expected
+
+
+class TestOnDemandLogin:
+    def setup_env(self, site, monkeypatch, login):
+        TestReview().env(site, monkeypatch)
+        monkeypatch.setattr(FakeDsm, "login", login)
+
+    def test_does_not_block_other_requests(self, site, monkeypatch):
+        def slow(self, *a, **k):
+            time.sleep(0.5)
+            return {"success": True, "data": {"sid": "s"}}
+
+        self.setup_env(site, monkeypatch, slow)
+        server = site.server
+        tool, _ = server._tool_registry["synology_system_info"]
+
+        async def handler(arguments):
+            return [types.TextContent(type="text", text=server._get_base_url(arguments))]
+
+        server._tool_registry["synology_system_info"] = (tool, handler)
+
+        async def run():
+            call = asyncio.create_task(server._dispatch_tool("synology_system_info", {}))
+            longest, before = 0.0, time.monotonic()
+            while not call.done():
+                await asyncio.sleep(0.01)
+                longest = max(longest, time.monotonic() - before)
+                before = time.monotonic()
+            return longest, call.result()[0].text
+
+        longest, url = asyncio.run(run())
+        assert longest < 0.3 and url == "http://env.lan:5000"
+
+    def test_failure_is_not_repeated_at_once(self, site, monkeypatch):
+        tries = []
+
+        def refuse(self, *a, **k):
+            tries.append(1)
+            return {"success": False, "error": {"code": 400}}
+
+        self.setup_env(site, monkeypatch, refuse)
+        for _ in range(3):
+            with pytest.raises(Exception, match="400"):
+                site.server._get_base_url({})
+        assert len(tries) == 1
+        assert site.call("POST", "nas/default/connect").status_code == 400
+        assert len(tries) == 2  # the button always tries
+        monkeypatch.setattr(site.server, "LOGIN_RETRY_SECONDS", 0)
+        with pytest.raises(Exception, match="400"):
+            site.server._get_base_url({})
+        assert len(tries) == 3
+
+    def test_approved_call_without_a_name(self, site, monkeypatch):
+        self.setup_env(site, monkeypatch, FakeDsm.login)
+        monkeypatch.setattr(site.config, "confirm_mode", "off")
+        server = site.server
+        tool, _ = server._tool_registry["delete"]
+
+        async def handler(arguments):
+            assert arguments["base_url"] in server.sessions
+            return [types.TextContent(type="text", text="done")]
+
+        server._tool_registry["delete"] = (tool, handler)
+        assert asyncio.run(server._dispatch_tool("delete", {"path": "/a/b"}))[0].text == "done"
+
+
+def test_edit_after_the_command_line_replaced_the_entry(site):
+    site.ok("POST", "nas", HOME)
+    store, new = site.config.nas_store, {**HOME, "url": "http://b.lan:5000"}
+    store.remove("home")
+    store.add(
+        "home", url=new["url"], username="mcp", password="secret-pw", verify_ssl=True
+    )  # fmt: skip
+    site.ok("PUT", "nas/home", new)
+    assert set(site.server.sessions) == {"http://b.lan:5000"}
 
 
 def test_forgotten_auth_never_logs_in_again(monkeypatch):
