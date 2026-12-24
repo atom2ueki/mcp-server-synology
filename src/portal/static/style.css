@@ -97,6 +97,8 @@ dialog > .sub { margin-bottom: 20px; }
 
 .units { display: grid; gap: 8px; padding-left: 27px; }
 .stack { display: grid; gap: 18px; }
+time { white-space: nowrap; }
+.filter { margin-bottom: 14px; }
 .setting { margin-top: 28px; padding: 16px 18px; display: flex; gap: 12px 24px; align-items: center; flex-wrap: wrap; }
 .setting div { flex: 1 1 340px; }
 

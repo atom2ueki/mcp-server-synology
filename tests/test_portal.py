@@ -605,3 +605,41 @@ class TestKeys:
         tools = [json.loads(line)["tool"] for line in log.splitlines()]
         assert tools == ["portal.setup", "portal.nas_add", "portal.key_add"]
         assert not any(secret in log for secret in ("secret-pw", PASSWORD, token))
+
+
+class TestActivity:
+    def test_shows_who_did_what_newest_first(self, site):
+        site.ok("POST", "nas", HOME)
+        record = site.server.audit.record
+        call = {"tool": "delete", "arguments": {"path": "/a/b"}, "risk": "destructive"}
+        record(**call, outcome="started", duration_ms=None, event="tool_intent")
+        record(**call, outcome="ok", duration_ms=1.0)
+        record(**call, outcome="started", duration_ms=None, event="tool_intent")
+        record(tool="list_shares", arguments={}, risk="read", outcome="ok", duration_ms=1.0)
+        every = site.ok("GET", "activity")["entries"]
+        assert [(e["tool"], e["outcome"], e["target"]) for e in every] == [
+            ("list_shares", "ok", None),
+            ("delete", "started", "/a/b"),  # its result was never recorded
+            ("delete", "ok", "/a/b"),
+            ("portal.nas_add", "ok", "home"),
+            ("portal.setup", "ok", None),
+        ]
+        changes = site.ok("GET", "activity?changes=1")["entries"]
+        assert [e["tool"] for e in changes] == [e["tool"] for e in every[1:]]
+
+    def test_damaged_lines_rotation_and_no_log(self, site, tmp_path):
+        log = tmp_path / "audit.jsonl"
+        log.rename(tmp_path / "audit.jsonl.1")
+        log.write_bytes(b'{"tool":"x","outcome":"ok"}\nnot json\n[1]\n\xff\xfe\n')
+        tools = [e["tool"] for e in site.ok("GET", "activity")["entries"]]
+        assert tools == ["x", "portal.setup"]
+        log.unlink()
+        (tmp_path / "audit.jsonl.1").unlink()
+        assert site.ok("GET", "activity") == {"enabled": True, "entries": []}
+
+    def test_limit(self, site):
+        for _ in range(210):
+            site.server.audit.record(
+                tool="x", arguments={}, risk="read", outcome="ok", duration_ms=None
+            )
+        assert len(site.ok("GET", "activity")["entries"]) == 200

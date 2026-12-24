@@ -111,6 +111,7 @@ class Portal:
                 Route(f"{api}/logout", self._open(self._logout), methods=["POST"]),
                 Route(f"{api}/password", self._signed_in(self._password), methods=["POST"]),
                 Route(f"{api}/overview", self._signed_in(self._overview), methods=["GET"]),
+                Route(f"{api}/activity", self._signed_in(self._activity), methods=["GET"]),
                 Route(f"{api}/nas", self._signed_in(self._add_nas), methods=["POST"]),
                 Route(f"{api}/nas/import", self._signed_in(self._import_nas), methods=["POST"]),
                 Route(f"{api}/nas/{{name}}", self._signed_in(self._edit_nas), methods=["PUT"]),
@@ -353,6 +354,25 @@ class Portal:
             "require_fixed": config.require_api_key,
             "profiles": list(PROFILES),
             "mcp_path": config.http_path,
+        }
+
+    async def _activity(self, request: Request, body: dict[str, Any]) -> dict[str, Any]:
+        audit = self.server.audit
+        if not audit.enabled:
+            return {"enabled": False, "entries": []}
+        changes_only = request.query_params.get("changes") == "1"
+        try:
+            entries = await asyncio.to_thread(audit.recent, 200, changes_only=changes_only)
+        except OSError as exc:
+            raise ProblemError(500, f"The audit log cannot be read: {exc}") from None
+        shown = ("ts", "event", "tool", "risk", "target", "outcome", "error", "client")
+        for entry in entries:
+            args = entry.get("args")
+            if entry.get("event") == "admin" and isinstance(args, dict):
+                entry["target"] = args.get("name")
+        return {
+            "enabled": True,
+            "entries": [{key: entry.get(key) for key in shown} for entry in entries],
         }
 
     # -- NAS accounts -----------------------------------------------------

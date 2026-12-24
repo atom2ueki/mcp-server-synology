@@ -365,6 +365,52 @@ function keysPage() {
   ];
 }
 
+// ---- activity
+
+const activity = { changes: true, entries: null, enabled: true };
+
+async function loadActivity() {
+  const answer = await api("GET", "activity" + (activity.changes ? "?changes=1" : ""));
+  Object.assign(activity, answer);
+  if (location.hash === "#activity") render();
+}
+
+const OUTCOMES = { ok: "done", started: "started, no result recorded" };
+
+function activityRow(entry) {
+  const time = new Date(entry.ts);
+  const who = entry.event === "admin" ? "portal" : entry.client || "client without a key";
+  const outcome = OUTCOMES[entry.outcome] || String(entry.outcome);
+  return el("li", { className: "row plain" },
+    el("div", {}, el("p", { className: "name" }, entry.tool),
+      el("p", { className: "meta" }, [who, outcome].concat(entry.target ? String(entry.target) : []).join(" · ")),
+      entry.error && el("p", { className: "meta error" }, String(entry.error))),
+    el("time", { className: "meta", dateTime: entry.ts, title: time.toLocaleString() },
+      time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })));
+}
+
+function activityPage() {
+  const list = !activity.entries
+    ? el("div", { className: "panel empty" }, el("p", { className: "sub" }, "Loading…"))
+    : activity.entries.length
+      ? el("ul", { className: "panel" }, activity.entries.map(activityRow))
+      : el("div", { className: "panel empty" }, el("h2", {}, activity.enabled ? "Nothing yet" : "The audit trail is off"),
+        el("p", { className: "sub" }, activity.enabled ? "Calls that change something appear here." : "Turn it on with MCP_AUDIT."));
+  return [
+    el("div", { className: "title" },
+      el("div", {}, el("h1", {}, "Activity"), el("p", { className: "sub" }, "The latest calls and portal changes, up to 200.")),
+      el("button", { onclick: (event) => { event.target.disabled = true; showActivity(); } }, "Refresh")),
+    el("label", { className: "check filter" },
+      el("input", { type: "checkbox", checked: activity.changes, onchange: (event) => { activity.changes = event.target.checked; showActivity(); } }),
+      el("span", {}, "Only calls that can change something")),
+    list,
+  ];
+}
+
+function showActivity() {
+  loadActivity().catch((failure) => { toast(failure.message, 8); if (data) render(); });
+}
+
 // ---- account
 
 function accountPage() {
@@ -385,7 +431,7 @@ function accountPage() {
 
 // ---- shell
 
-const PAGES = { nas: ["NAS units", nasPage], keys: ["API keys", keysPage], account: ["Account", accountPage] };
+const PAGES = { nas: ["NAS units", nasPage], keys: ["API keys", keysPage], activity: ["Activity", activityPage], account: ["Account", accountPage] };
 
 function render() {
   const current = PAGES[location.hash.slice(1)] ? location.hash.slice(1) : "nas";
@@ -399,8 +445,10 @@ function render() {
 }
 
 async function load() {
+  const first = !data;
   data = await api("GET", "overview");
-  render();
+  if (first) openPage();
+  else render();
 }
 
 async function start() {
@@ -416,5 +464,11 @@ async function start() {
   }
 }
 
-addEventListener("hashchange", () => { if (data) render(); });
+function openPage() {
+  if (!data) return;
+  render();
+  if (location.hash === "#activity") showActivity();
+}
+
+addEventListener("hashchange", openPage);
 start();

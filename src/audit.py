@@ -32,6 +32,7 @@ import os
 import re
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -143,6 +144,19 @@ def target_of(arguments: dict[str, Any]) -> Optional[str]:
         if isinstance(value, str) and value:
             return value
     return None
+
+
+def _tail(path: Path, max_bytes: int = 1024 * 1024) -> list[bytes]:
+    """The last complete lines of a file; nothing when it does not exist."""
+    try:
+        with open(path, "rb") as log:
+            size = log.seek(0, os.SEEK_END)
+            start = max(0, size - max_bytes)
+            log.seek(start)
+            lines = log.read(max_bytes).splitlines()
+    except FileNotFoundError:
+        return []
+    return lines[1:] if start else lines
 
 
 class AuditLog:
@@ -266,6 +280,36 @@ class AuditLog:
             if source.exists():
                 source.replace(self.path.with_name(f"{self.path.name}.{index + 1}"))
         self.path.replace(self.path.with_name(f"{self.path.name}.1"))
+
+    # -- reading ---------------------------------------------------------
+
+    def recent(self, limit: int, *, changes_only: bool = False) -> list[dict[str, Any]]:
+        """The newest records first, from the end of the log and its predecessor.
+
+        An intent record is left out once the outcome of its call is known.
+        """
+        found: list[dict[str, Any]] = []
+        finished: Counter[str] = Counter()
+        for path in (self.path, self.path.with_name(f"{self.path.name}.1")):
+            for line in reversed(_tail(path)):
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                call = json.dumps([entry.get(k) for k in ("run", "tool", "args")], sort_keys=True)
+                if entry.get("outcome") != "started":
+                    finished[call] += 1
+                elif finished[call]:
+                    finished[call] -= 1
+                    continue
+                if changes_only and entry.get("risk") == "read":
+                    continue
+                found.append(entry)
+                if len(found) >= limit:
+                    return found
+        return found
 
     # -- pre-flight ------------------------------------------------------
 

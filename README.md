@@ -354,6 +354,7 @@ Manage NAS units and API keys in the browser. The portal is part of the HTTP ser
 
 - **NAS units** — add, edit and remove any number of them. Each login is checked before it is stored, including 2FA, and passwords are encrypted and never shown again. Changes apply without a restart.
 - **API keys** — create one per client, choose what it may do and which NAS it may use, revoke it, and require a key from every client.
+- **Activity** — see which client did what, and changes made in the portal.
 
 ![API keys in the web portal](assets/portal-keys.png)
 
@@ -382,7 +383,7 @@ The compose file publishes the port on this computer only. Either put an [HTTPS 
 - An API key never opens the portal, so a client cannot give itself more access.
 - Forgot the password? `python main.py portal reset` removes the portal account and keeps NAS accounts and keys. Then register again with a new setup code.
 - `MCP_PORTAL=false` turns the portal off. The command line does the same work: `python main.py keys` and `python main.py nas`.
-- Portal changes are written to the [audit trail](#-audit-trail-and-tool-annotations).
+- **Activity** shows the latest 200 entries of the [audit trail](#-audit-trail-and-tool-annotations), which also records portal changes.
 
 ## 🌟 Xiaozhi Integration
 
