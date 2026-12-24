@@ -12,6 +12,10 @@
 ### Fixed
 - File Station request errors no longer contain the DSM session id.
 - A tool call cancelled by the client now leaves a `cancelled` audit record.
+- **Audit log no longer breaks every tool call on Windows with Python 3.11/3.12** — `os.fchmod`
+  only exists on Windows from Python 3.13, so the 0600 hardening of the audit file raised
+  `AttributeError` and failed each call. It is now applied only where `os.fchmod` exists; POSIX
+  behaviour is unchanged.
 
 ### Changed
 - **The usage skill is replaced by an Agent usage section in the README** — `skills/synology-nas/`
