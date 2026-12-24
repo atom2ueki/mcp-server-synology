@@ -1417,3 +1417,45 @@ class TestDisabledToolDomains:
                 with patch.object(Path, "exists", return_value=False):
                     cfg = config_module.SynologyConfig()
         assert cfg.disabled_tool_domains == ()
+
+
+class TestRuntimePaths:
+    """Relative runtime paths anchor at the checkout, not the process cwd."""
+
+    def _config(self, monkeypatch, tmp_path, **env):
+        reload_config()
+        monkeypatch.chdir(tmp_path)
+        with clear_env(**env):
+            with patch("dotenv.load_dotenv"):
+                import config as config_module
+
+                with patch.object(
+                    config_module, "SETTINGS_FILE", Path("/nonexistent/secrets.json")
+                ):
+                    return config_module, config_module.SynologyConfig()
+
+    def test_relative_defaults_resolve_against_the_checkout(self, monkeypatch, tmp_path):
+        config_module, config = self._config(monkeypatch, tmp_path)
+        root = Path(config_module.__file__).resolve().parent.parent
+        assert (root / "pyproject.toml").is_file()
+        assert config.audit_log_path == str(root / "logs" / "audit.jsonl")
+        assert config.confirm_secret_file == str(root / "logs" / ".confirm-secret")
+
+    def test_an_installed_copy_keeps_using_the_current_directory(self, monkeypatch, tmp_path):
+        config_module, _ = self._config(monkeypatch, tmp_path)
+        installed = tmp_path / "lib" / "site-packages" / "config.py"
+        assert config_module._checkout_root(installed) is None
+        assert config_module._runtime_path("logs/audit.jsonl", None) == str(Path("logs/audit.jsonl"))
+
+    def test_home_is_expanded(self, monkeypatch, tmp_path):
+        config_module, _ = self._config(monkeypatch, tmp_path)
+        assert config_module._runtime_path("~/a.jsonl", tmp_path) == str(Path.home() / "a.jsonl")
+
+    def test_absolute_paths_are_kept(self, monkeypatch, tmp_path):
+        audit = str(tmp_path / "a" / "audit.jsonl")
+        secret = str(tmp_path / "s")
+        _, config = self._config(
+            monkeypatch, tmp_path, MCP_AUDIT_LOG=audit, MCP_CONFIRM_SECRET_FILE=secret
+        )
+        assert config.audit_log_path == audit
+        assert config.confirm_secret_file == secret

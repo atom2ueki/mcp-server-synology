@@ -23,6 +23,9 @@
   the byte count is verified on the NAS, and the source is left in place.
 
 ### Fixed
+- **Audit log and confirmation secret no longer follow the working directory** — run from a source
+  checkout, relative paths (the defaults included) now resolve against the checkout, not whatever
+  directory the MCP host started the server in. `~` is expanded. Installed copies are unchanged.
 - File Station request errors no longer contain the DSM session id.
 - A tool call cancelled by the client now leaves a `cancelled` audit record.
 - **Audit log no longer breaks every tool call on Windows with Python 3.11/3.12** — `os.fchmod`
