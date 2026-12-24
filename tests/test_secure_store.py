@@ -159,12 +159,16 @@ def test_clean_url_refuses_typos(url):
 
 @pytest.mark.parametrize("private", [True, False])
 def test_windows_uses_the_settings_acl_check(tmp_path, monkeypatch, private):
+    import importlib
+
     import secure_store
 
+    # tests/test_config.py re-imports config; patch the class in use now.
+    current = importlib.import_module("config").SynologyConfig
     store = JsonStore(tmp_path / "a.json")
     store.update(lambda data: data.update(x=1))
     monkeypatch.setattr(
-        config_module.SynologyConfig, "_check_windows_file_permissions", lambda self, path: private
+        current, "_check_windows_file_permissions", lambda self, path: private
     )
     # Not os.name itself: pathlib reads it too.
     monkeypatch.setattr(secure_store, "os", type("nt_os", (), {"name": "nt"}))
@@ -208,6 +212,13 @@ class TestConfig:
         assert make().get_synology_config("home")["username"] == "mcp"
         (tmp_path / "data" / "master.key").unlink()
         assert make().get_nas_names() == ["other"]
+        (tmp_path / "data" / "nas.json").write_text("broken")
+        assert make().get_nas_names() == []
+
+    def test_entry_removed_while_loading_is_skipped(self, make, tmp_path, monkeypatch):
+        NasStore(tmp_path / "data").add("home", **NAS)
+        monkeypatch.setattr(NasStore, "entries", lambda self: {"home": {}, "gone": {}})
+        assert make().get_nas_names() == ["home"]
 
     def test_data_dir_defaults_to_the_config_directory(self, make, monkeypatch, tmp_path):
         monkeypatch.delenv("MCP_DATA_DIR")

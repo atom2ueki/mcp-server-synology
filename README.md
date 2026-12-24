@@ -311,7 +311,7 @@ The path is whatever `MCP_HTTP_PATH` is set to (default `/mcp`). No `command`, n
 # In Docker, prefix each command with: docker compose run --rm synology-mcp
 # or: docker compose -f docker-compose.http.yml run --rm synology-mcp-http
 python main.py keys add claude-mac
-python main.py keys add media-bot --profile no_destructive --nas home
+python main.py keys add media-bot --profile no_destructive --nas default
 python main.py keys list
 python main.py keys revoke media-bot
 ```
@@ -322,7 +322,7 @@ python main.py keys revoke media-bot
 Authorization: Bearer smcp_...
 ```
 
-For Claude Code: `claude mcp add --transport http synology http://your-host:8765/mcp --header "Authorization: Bearer smcp_..."`.
+For Claude Code: `claude mcp add --transport http synology https://synology-mcp.example.com/mcp --header "Authorization: Bearer smcp_..."`.
 
 Once every client has its key, refuse requests that carry none:
 
@@ -940,7 +940,7 @@ python main.py nas list
 python main.py nas remove office
 ```
 
-`nas add` asks for the password (and with `--otp` for the 6-digit code), logs in once to check them, and stores nothing if DSM refuses. With `--otp` it keeps the trusted-device token, so later logins need no code. Restart the server to pick up a change. `--write-path` sets the [write limit](#confining-file-station-writes) for that NAS.
+`nas add` asks for the password (and with `--otp` for the 6-digit code), logs in once to check them, and stores nothing if DSM refuses. With `--otp` it keeps the trusted-device token, so later logins need no code; if DSM returns none, the command warns that the next login needs a code again. Restart the server to pick up a change. `--write-path` sets the [write limit](#confining-file-station-writes) for that NAS.
 
 | File in `MCP_DATA_DIR` | Content |
 |---|---|

@@ -56,8 +56,9 @@ class NasStore:
 
     def nas_config(self, name: str) -> dict[str, Any]:
         """One entry in the shape `SynologyConfig.nas_configs` uses, decrypted."""
-        entry = self._store.load().get("nas", {})[name]
+        stored = self._store.load().get("nas", {})
         try:
+            entry = stored[name]
             secret = self._box.open(entry["secrets"], self._context(name, entry))
             roots = entry.get("filestation_write_paths")
             return {

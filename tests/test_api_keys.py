@@ -353,6 +353,7 @@ class FakeAuth:
 
     def logout(self, sid):
         self.seen.append(("logout", sid))
+        return {"success": False}
 
 
 class TestCommandLine:
@@ -389,6 +390,7 @@ class TestCommandLine:
         assert FakeAuth.seen == [
             ("https://garage.lan:5001", "mcp", "pw", "123456"), ("logout", "s")
         ]
+        assert "Could not end the test session" in capsys.readouterr().err
         stored = self.config.nas_store.nas_config("garage")
         assert (stored["password"], stored["device_id"]) == ("pw", "device-1")
         assert admin_cli.run(["nas", "list"]) == 0

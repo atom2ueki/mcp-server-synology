@@ -107,7 +107,8 @@ def _nas(args: argparse.Namespace) -> int:
             raise ValueError(f"the NAS refused the login: {code}{hint}. Nothing was stored.")
         data = result["data"]
         device_id: Optional[str] = (data.get("did") or data.get("device_id")) if otp_code else None
-        auth.logout(data["sid"])
+        if not auth.logout(data["sid"]).get("success"):
+            print("Could not end the test session; DSM will expire it.", file=sys.stderr)
         only_env_nas = not config.nas_configs and config.has_synology_credentials()
         store.add(
             args.name,

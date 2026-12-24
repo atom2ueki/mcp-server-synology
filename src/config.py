@@ -661,7 +661,10 @@ class SynologyConfig:
         try:
             names = list(self.nas_store.entries())
         except StoreError as e:
-            logger.error(f"Stored NAS units are unavailable: {e}")
+            # Which settings.json entries the store overrides is unknown now, so
+            # none of them can be trusted to be the account that was asked for.
+            logger.error(f"No NAS is available until this is fixed: {e}")
+            self.nas_configs.clear()
             self._ignore_env_nas()
             return
         for name in names:
