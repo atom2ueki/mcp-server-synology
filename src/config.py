@@ -51,6 +51,25 @@ CONFIG_DIR = XDG_CONFIG_HOME / "synology-mcp"
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 
 
+def _checkout_root(module_file: Path) -> Optional[Path]:
+    """The source checkout `module_file` runs from, or None for an installed copy."""
+    source = module_file.resolve().parent
+    if source.name == "src" and (source.parent / "pyproject.toml").is_file():
+        return source.parent
+    return None
+
+
+def _runtime_path(path: str, root: Optional[Path]) -> str:
+    """`path` with ~ expanded, and a relative one anchored at the checkout.
+
+    An MCP host starts the server from a directory of its own choosing, so a
+    path relative to that directory would scatter logs/ wherever it happens to
+    be. An installed copy has no checkout and keeps using the current directory.
+    """
+    expanded = Path(path).expanduser()
+    return str(expanded if root is None else root / expanded)
+
+
 
 
 class SynologyConfig:
@@ -66,6 +85,9 @@ class SynologyConfig:
 
         self._load_env_settings()
         self._load_settings()
+        root = _checkout_root(Path(__file__))
+        self.audit_log_path: str = _runtime_path(self.audit_log_path, root)
+        self.confirm_secret_file: str = _runtime_path(self.confirm_secret_file, root)
         self._load_stored_nas()
 
     def _load_env_settings(self):

@@ -508,7 +508,7 @@ This is **not** DSM's Recycle Bin and does not require it to be enabled. Share r
 | Env var | Default | Meaning |
 |---|---|---|
 | `MCP_AUDIT` | `true` | `false` disables the trail and the destructive pre-flight |
-| `MCP_AUDIT_LOG` | `logs/audit.jsonl` | Trail path (`./logs` is mounted in Docker) |
+| `MCP_AUDIT_LOG` | `logs/audit.jsonl` | Trail path (`./logs` is mounted in Docker). In a source checkout a relative path starts at the checkout, not the working directory |
 | `MCP_AUDIT_MAX_BYTES` | `10485760` | Rotate at this size (`0` disables rotation) |
 | `MCP_AUDIT_KEEP` | `5` | Rotated files to keep |
 | `MCP_CONFIRM` | `mrtr` | `mrtr` or `off` |
