@@ -419,6 +419,11 @@ class SynologyAuth:
                 },
             }
 
+    @property
+    def credentials(self) -> Optional[Tuple[str, str]]:
+        """Account and password of the last successful login, until logout."""
+        return self._credentials
+
     def is_logged_in(self) -> bool:
         """Check if there's an active session."""
         return self.current_session_id is not None

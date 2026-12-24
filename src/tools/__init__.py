@@ -18,6 +18,7 @@ from tools.reverse_proxy import TOOLS as _REVERSE_PROXY
 from tools.session import LOGIN_TOOL, LOGOUT_TOOL
 from tools.session import TOOLS as _SESSION
 from tools.shares import TOOLS as _SHARES
+from tools.task_scheduler import TOOLS as _TASK_SCHEDULER
 from tools.update_security import TOOLS as _UPDATE_SECURITY
 from tools.users import TOOLS as _USERS
 
@@ -27,6 +28,7 @@ _ALL = (
     *_DOWNLOAD_STATION,
     *_HEALTH,
     *_UPDATE_SECURITY,
+    *_TASK_SCHEDULER,
     *_ISCSI,
     *_CONTAINER,
     *_NFS,
@@ -46,6 +48,7 @@ DOMAINS: Dict[str, tuple[ToolSpec, ...]] = {
     "download_station": _DOWNLOAD_STATION,
     "health": _HEALTH,
     "update_security": _UPDATE_SECURITY,
+    "task_scheduler": _TASK_SCHEDULER,
     "iscsi": _ISCSI,
     "container": _CONTAINER,
     "nfs": _NFS,

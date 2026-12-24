@@ -213,6 +213,7 @@ class SynologyAPIClient:
         use_post: bool = False,
         timeout: Optional[int] = None,
         session_retry: bool = True,
+        allow_redirects: bool = True,
     ) -> Dict[str, Any]:
         """Make an authenticated API call to /webapi/entry.cgi.
 
@@ -228,6 +229,9 @@ class SynologyAPIClient:
                 error and a successful relogin. False skips only the reissue;
                 the relogin still runs. For a request whose own cost is the
                 risk (see `list_containers`).
+            allow_redirects: False refuses a 3xx on a POST instead of following
+                it. For a body carrying a password: requests replays it to the
+                target of a 307/308 (see `_refuse_redirect` in synology_auth).
 
         Returns:
             Dict with API response or error information
@@ -244,7 +248,7 @@ class SynologyAPIClient:
         attempted_sid = self.session_id
         effective_timeout = self.request_timeout if timeout is None else timeout
         result = self._do_request(
-            api, method, version, extra_params, use_post, effective_timeout
+            api, method, version, extra_params, use_post, effective_timeout, allow_redirects
         )
         # A session-lifecycle error (106 timeout, 107 displaced by a duplicate
         # login, 119 SID not found) means the server-side session is gone. Try a
@@ -271,7 +275,7 @@ class SynologyAPIClient:
                 # the 106/107/119 back with a live session underneath it.
                 if session_retry:
                     result = self._do_request(
-                        api, method, version, extra_params, use_post, effective_timeout
+                        api, method, version, extra_params, use_post, effective_timeout, allow_redirects
                     )
         return annotate_error(result, api, method, version)
 
@@ -283,6 +287,7 @@ class SynologyAPIClient:
         extra_params: Optional[Dict] = None,
         use_post: bool = False,
         timeout: int = DEFAULT_TIMEOUT,
+        allow_redirects: bool = True,
     ) -> Dict[str, Any]:
         """Internal: perform the HTTP call without any retry logic."""
         params = {
@@ -306,7 +311,20 @@ class SynologyAPIClient:
                     headers=headers,
                     timeout=timeout,
                     verify=self.verify_ssl,
+                    allow_redirects=allow_redirects,
                 )
+                # raise_for_status() below lets a 3xx through.
+                if not allow_redirects and 300 <= resp.status_code < 400:
+                    return {
+                        "success": False,
+                        "error": {
+                            "code": "unexpected_redirect",
+                            "message": (
+                                f"{api} returned HTTP {resp.status_code} (a redirect), which was "
+                                "refused, so the request was not re-sent to the redirect target."
+                            ),
+                        },
+                    }
             else:
                 resp = requests.get(
                     self._api_url,
@@ -347,8 +365,9 @@ class SynologyAPIClient:
         extra_params: Optional[Dict] = None,
         timeout: Optional[int] = None,
         session_retry: bool = True,
+        allow_redirects: bool = True,
     ) -> Dict[str, Any]:
-        """Make a POST request to the API. See `request` for `session_retry`."""
+        """Make a POST request to the API. See `request` for `session_retry` and `allow_redirects`."""
         return self.request(
             api,
             method,
@@ -357,6 +376,7 @@ class SynologyAPIClient:
             use_post=True,
             timeout=timeout,
             session_retry=session_retry,
+            allow_redirects=allow_redirects,
         )
 
     def post_stream(

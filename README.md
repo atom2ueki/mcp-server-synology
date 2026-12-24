@@ -466,6 +466,7 @@ MCP_DISABLED_TOOL_DOMAINS=container,nfs
 | `download_station` | 8 | Download Station tasks |
 | `health` | 13 | system health, storage, DSM/package status, **`synology_lun_list`/`synology_lun_get`** |
 | `update_security` | 9 | DSM update and hardening settings |
+| `task_scheduler` | 6 | Task Scheduler scripts |
 | `iscsi` | 8 | LUN create/delete, and targets |
 | `container` | 34 | Container Manager: containers, projects, images, registries |
 | `nfs` | 4 | NFS exports |
@@ -634,6 +635,15 @@ for databases that may be changing during the copy.
 - **`synology_https_redirect_set`** - Toggle DSM's HTTP→HTTPS redirect; restarts the web server *(confirm=true)*
 - **`synology_dsm_update_download`** - Download the available DSM update; installs nothing *(confirm=true)*
 - **`synology_dsm_update_install`** - Dry-run DSM's pre-install checks, or install with blockers/warnings/EULA each explicitly accepted; the NAS may reboot *(confirm=true to install)*
+
+### ⏰ Task Scheduler
+User-defined scripts from Control Panel → Task Scheduler: run at boot-up or shutdown, or on a schedule.
+- **`synology_task_list`** - Read-only: tasks with owner, trigger or schedule, script, last run, and whether DSM saves task output
+- **`synology_task_result`** - Read-only: a task's latest run (or `result_id`), with exit code and output if it was saved
+- **`synology_task_set`** - **DESTRUCTIVE.** Create a script task, or replace the one with that name *(confirm=true)*. Runs as `root` unless `owner` is given; saving a root task re-confirms the logged-in account's password, as DSM's own dialog does
+- **`synology_task_run`** - **DESTRUCTIVE.** Run a task now, optionally waiting for its result *(confirm=true)*
+- **`synology_task_delete`** - **DESTRUCTIVE.** Delete a task; refused while another task depends on it *(confirm=true)*
+- **`synology_task_output_set`** - Turn "Save output results" on or off *(confirm=true)*. Only runs made while it is on have output to read
 
 ### SAN Manager (iSCSI provisioning)
 

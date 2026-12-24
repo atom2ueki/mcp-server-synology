@@ -43,6 +43,7 @@ from paths import (
     ensure_within_roots,
     validate_delete_path,
 )
+from taskscheduler import SynologyTaskScheduler
 from tool_policy import Risk, risk_for
 from tool_safety import fence_content
 from tools import ALL_TOOLS, DOMAINS, LOGIN_TOOL, LOGOUT_TOOL
@@ -176,6 +177,7 @@ class SynologyMCPServer:
         self.reverse_proxy_instances: Dict[str, SynologyReverseProxy] = {}
         self.update_instances: Dict[str, SynologyUpdate] = {}
         self.security_instances: Dict[str, SynologySecurity] = {}
+        self.task_instances: Dict[str, SynologyTaskScheduler] = {}
         # One lock per NAS key, guarding the lazy login in _resolve_base_url.
         # Created lazily and only ever touched from the event-loop thread, so
         # the dict itself needs no locking.
@@ -755,6 +757,48 @@ class SynologyMCPServer:
 
         return self.security_instances[base_url]
 
+    def _get_tasks(self, base_url: str) -> SynologyTaskScheduler:
+        """Get or create the Task Scheduler instance for a base URL."""
+        if base_url not in self.sessions:
+            raise Exception(f"No active session for {base_url}. Please login first.")
+
+        if base_url not in self.task_instances:
+            self.task_instances[base_url] = SynologyTaskScheduler(
+                base_url,
+                self.sessions[base_url],
+                verify_ssl=config.verify_ssl_for(base_url),
+                syno_token=self.syno_tokens.get(base_url),
+                # Read per write, never kept on the instance: a root script task
+                # needs the password re-confirmed each time it is saved.
+                password_provider=lambda: self._session_account(base_url)[1],
+                username=self._session_account(base_url)[0] or "",
+            )
+
+        return self.task_instances[base_url]
+
+    def _session_account(self, base_url: str) -> tuple[Optional[str], Optional[str]]:
+        """Account and password behind the session on `base_url`.
+
+        synology_login can use an account other than the configured one, so the
+        pair comes from the login, and from the configuration only without one.
+        """
+        auth = self.auth_instances.get(base_url)
+        if auth and auth.credentials:
+            return auth.credentials
+        creds = self._credentials_for(base_url) or {}
+        return creds.get("username"), creds.get("password")
+
+    @staticmethod
+    def _credentials_for(base_url: str) -> Optional[dict]:
+        """The configured NAS entry whose base_url is `base_url`, if any."""
+        wanted = base_url.rstrip("/")
+        names: list[Optional[str]] = [*config.get_nas_names()] or [None]
+        for name in names:
+            nas_cfg = config.get_synology_config(name)
+            if (nas_cfg.get("base_url") or "").rstrip("/") == wanted:
+                return nas_cfg
+        return None
+
     def _get_usermgr(self, base_url: str) -> SynologyUserManager:
         """Get or create UserManager instance for a base URL."""
         if base_url not in self.sessions:
@@ -832,6 +876,12 @@ class SynologyMCPServer:
             "synology_autoblock_allow_add",
             "synology_autoblock_allow_remove",
             "synology_https_redirect_set",
+            "synology_task_list",
+            "synology_task_set",
+            "synology_task_run",
+            "synology_task_result",
+            "synology_task_delete",
+            "synology_task_output_set",
         }
     )
 
@@ -890,8 +940,16 @@ class SynologyMCPServer:
             content = str(arguments["content"])
             details["content_bytes"] = len(content.encode())
             details["content_sha256"] = hashlib.sha256(content.encode()).hexdigest()
+        shown = redact(details)
+        if name == "synology_task_set":
+            # What _handle_task_set fills in is part of what is being approved.
+            shown = {"owner": "root", "enable": True, **shown}
+            if "script" in shown:
+                # So is all of the script: redact() cuts at 512 characters and
+                # masks parts of URLs.
+                shown["script"] = arguments["script"]
         return (
-            f"Approve {name} with {json.dumps(redact(details), ensure_ascii=False)}? "
+            f"Approve {name} with {json.dumps(shown, ensure_ascii=False)}? "
             "This may overwrite or permanently delete data. Trash availability "
             "is not guaranteed."
         )
@@ -1222,6 +1280,7 @@ class SynologyMCPServer:
             self.usermgr_instances,
             self.update_instances,
             self.security_instances,
+            self.task_instances,
         )
 
     def _get_base_url(self, arguments: dict, *, allow_login: bool = True) -> str:
@@ -2021,6 +2080,95 @@ class SynologyMCPServer:
         base_url = await self._resolve_base_url(arguments)
         security = self._get_security(base_url)
         return self._emit_or_raise(await asyncio.to_thread(security.set_https_redirect, arguments["enable"]))
+
+    async def _handle_task_list(self, arguments: dict) -> list[types.TextContent]:
+        """Read-only list of Task Scheduler tasks."""
+        base_url = await self._resolve_base_url(arguments)
+        tasks = self._get_tasks(base_url)
+        return self._emit_or_raise(await asyncio.to_thread(tasks.list_tasks, arguments.get("name")))
+
+    @staticmethod
+    def _task_target(arguments: dict) -> tuple:
+        name = arguments.get("name")
+        task_id = arguments.get("id")
+        if not isinstance(name, str) or not name.strip():
+            raise tool_failure("invalid_argument", "name must be a non-empty string.")
+        if task_id is not None and (isinstance(task_id, bool) or not isinstance(task_id, int)):
+            raise tool_failure("invalid_argument", "id must be an integer.")
+        return name, task_id
+
+    async def _handle_task_set(self, arguments: dict) -> list[types.TextContent]:
+        """Create or update a script task. Refuses without confirm=true."""
+        if not self._is_confirmed(arguments):
+            raise self._refuse_unconfirmed("Creating or changing a scheduled task")
+        name, task_id = self._task_target(arguments)
+        for key in ("enable", "notify_only_on_error"):
+            if key in arguments and not isinstance(arguments[key], bool):
+                raise tool_failure("invalid_argument", f"{key} must be a boolean.")
+        owner = arguments.get("owner", "root")
+        if not isinstance(owner, str) or not owner.strip():
+            raise tool_failure("invalid_argument", "owner must be a DSM user name.")
+        script, trigger = arguments.get("script"), arguments.get("trigger")
+        if not isinstance(script, str) or not isinstance(trigger, str):
+            raise tool_failure("invalid_argument", "script and trigger must be strings.")
+        base_url = await self._resolve_base_url(arguments)
+        tasks = self._get_tasks(base_url)
+        return self._emit_or_raise(await asyncio.to_thread(
+            tasks.set_script_task,
+            name,
+            script,
+            trigger,
+            owner=owner.strip(),
+            enable=arguments.get("enable", True),
+            schedule=arguments.get("schedule"),
+            notify_mail=arguments.get("notify_mail"),
+            notify_only_on_error=arguments.get("notify_only_on_error", False),
+            task_id=task_id,
+        ))
+
+    async def _handle_task_run(self, arguments: dict) -> list[types.TextContent]:
+        """Run a task now. Refuses without confirm=true."""
+        if not self._is_confirmed(arguments):
+            raise self._refuse_unconfirmed("Running a scheduled task")
+        name, task_id = self._task_target(arguments)
+        wait = arguments.get("wait_seconds", 0)
+        if isinstance(wait, bool) or not isinstance(wait, int) or wait < 0:
+            raise tool_failure("invalid_argument", "wait_seconds must be a non-negative integer.")
+        base_url = await self._resolve_base_url(arguments)
+        tasks = self._get_tasks(base_url)
+        return self._emit_or_raise(await asyncio.to_thread(tasks.run_task, name, task_id, wait))
+
+    async def _handle_task_result(self, arguments: dict) -> list[types.TextContent]:
+        """Read-only: a task's latest (or named) run and its output."""
+        name, task_id = self._task_target(arguments)
+        result_id = arguments.get("result_id")
+        if result_id is not None and (isinstance(result_id, bool) or not isinstance(result_id, int)):
+            raise tool_failure("invalid_argument", "result_id must be an integer.")
+        base_url = await self._resolve_base_url(arguments)
+        tasks = self._get_tasks(base_url)
+        return self._emit_or_raise(await asyncio.to_thread(tasks.task_result, name, task_id, result_id))
+
+    async def _handle_task_delete(self, arguments: dict) -> list[types.TextContent]:
+        """Delete a task. Refuses without confirm=true."""
+        if not self._is_confirmed(arguments):
+            raise self._refuse_unconfirmed("Deleting a scheduled task")
+        name, task_id = self._task_target(arguments)
+        base_url = await self._resolve_base_url(arguments)
+        tasks = self._get_tasks(base_url)
+        return self._emit_or_raise(await asyncio.to_thread(tasks.delete_task, name, task_id))
+
+    async def _handle_task_output_set(self, arguments: dict) -> list[types.TextContent]:
+        """Task Scheduler's 'Save output results'. Refuses without confirm=true."""
+        if not self._is_confirmed(arguments):
+            raise self._refuse_unconfirmed("Changing Task Scheduler's output setting")
+        if not isinstance(arguments.get("enable"), bool):
+            raise tool_failure("invalid_argument", "enable must be a boolean.")
+        path = arguments.get("output_path")
+        if path is not None and not isinstance(path, str):
+            raise tool_failure("invalid_argument", "output_path must be a string.")
+        base_url = await self._resolve_base_url(arguments)
+        tasks = self._get_tasks(base_url)
+        return self._emit_or_raise(await asyncio.to_thread(tasks.set_output_saving, arguments["enable"], path))
 
     async def _handle_dsm_update_download(self, arguments: dict) -> list[types.TextContent]:
         """Start the DSM update download. Refuses without confirm=true."""
