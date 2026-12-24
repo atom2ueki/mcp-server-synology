@@ -41,6 +41,7 @@ services:
       # - MCP_HTTP_ALLOWED_HOSTS=synology-mcp.example.com
       # - MCP_HTTP_ALLOWED_ORIGINS=https://synology-mcp.example.com
       - XDG_CONFIG_HOME=/home/mcpuser/.config
+      - MCP_DATA_DIR=/app/data
       # Required: Synology NAS connection
       - SYNOLOGY_URL=https://your-nas.example.com:5001
       - SYNOLOGY_USERNAME=your_username
@@ -59,6 +60,8 @@ services:
       - "127.0.0.1:8765:8765"
     volumes:
       - ./logs:/app/logs
+      # API keys and encrypted NAS accounts, written by the server
+      - synology-mcp-data:/app/data
       # Multi-NAS settings.json support (XDG path) — optional
       - ${XDG_CONFIG_HOME:-$HOME/.config}/synology-mcp:/home/mcpuser/.config/synology-mcp:ro
     restart: unless-stopped
@@ -67,3 +70,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  synology-mcp-data:

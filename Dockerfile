@@ -62,7 +62,9 @@ COPY main.py .
 RUN mkdir -p logs
 
 # Create non-root user for security
-RUN useradd -m -u 1000 mcpuser && chown -R mcpuser:mcpuser /app
+# /app/data holds API keys and encrypted NAS accounts; a named volume mounted
+# there takes over this ownership and mode.
+RUN useradd -m -u 1000 mcpuser && mkdir -m 700 data && chown -R mcpuser:mcpuser /app
 USER mcpuser
 
 # Set environment variables for MCP
