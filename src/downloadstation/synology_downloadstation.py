@@ -73,8 +73,12 @@ class SynologyDownloadStation:
     def _send(self, call: Callable[..., requests.Response], url: str, params: dict) -> Dict[str, Any]:
         """Send with the current session; log in again once if DSM dropped it."""
 
+        # Another thread may renew the session meanwhile. Naming the one that was
+        # refused lets relogin see that and not log in a second time.
+        used = self.session_id
+
         def attempt() -> Dict[str, Any]:
-            kwargs = {"data" if call is requests.post else "params": {**params, "_sid": self.session_id}}
+            kwargs = {"data" if call is requests.post else "params": {**params, "_sid": used}}
             # DSM 7.3.2+ enforces CSRF on mutating endpoints via X-SYNO-TOKEN.
             # Harmless on reads and on older DSM (header is ignored there).
             headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
@@ -85,9 +89,10 @@ class SynologyDownloadStation:
         data = attempt()
         # DSM refused before doing anything, so repeating a create is safe.
         if not data.get("success") and data.get("error", {}).get("code") in SESSION_EXPIRED_CODES:
-            session_id, syno_token = _try_relogin(self.base_url, self.session_id)
+            session_id, syno_token = _try_relogin(self.base_url, used)
             if session_id:
                 self.session_id, self.syno_token = session_id, syno_token
+                used = session_id
                 data = attempt()
         return data
 

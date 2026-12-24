@@ -98,3 +98,48 @@ def test_create_file_sends_the_whole_content_again(monkeypatch, code):
         ("new-sid", "new-token", b"hello", "false"),
     ]
     dsm.auth.relogin.assert_called_once_with("old-sid")
+
+
+@pytest.mark.parametrize("call", ["create", "read"])
+def test_a_failed_transfer_does_not_show_the_session(monkeypatch, call):
+    Dsm(monkeypatch, 119)
+
+    def transfer(*args, **kwargs):
+        url = next(a for a in args if isinstance(a, str))
+        response = requests.Response()
+        response._content_consumed = True  # nothing left to close
+        response.url = requests.Request("GET", url, params=kwargs.get("params")).prepare().url
+        response.status_code, response.reason = 200, "OK"
+        response._content = b'{"success": false, "error": {"code": 119}}'
+        if "new-sid" in response.url:
+            response.status_code, response.reason = 503, "Busy"
+        return response
+
+    service = SynologyFileStation(URL, "old-sid")
+    if call == "create":
+        monkeypatch.setattr(requests.Session, "post", transfer)
+        with pytest.raises(requests.HTTPError, match="503") as caught:
+            service.create_file("/media/a.txt", "hello")
+    else:
+        service.session_id = "new-sid"
+        monkeypatch.setattr(service, "get_file_info", lambda path: {"type": "file", "size": 1})
+        monkeypatch.setattr(requests, "get", transfer)
+        with pytest.raises(requests.HTTPError, match="503") as caught:
+            service.get_file_content("/media/a.txt")
+    assert "new-sid" not in str(caught.value)
+
+
+def test_a_session_renewed_by_another_call_is_not_replaced(monkeypatch):
+    dsm = Dsm(monkeypatch, 119)
+    service = SynologyDownloadStation(URL, "old-sid")
+    answer = requests.get
+
+    def overtaken(url, **kwargs):
+        result = answer(url, **kwargs)
+        service.session_id = "new-sid"  # the other call finished first
+        return result
+
+    monkeypatch.setattr(requests, "get", overtaken)
+    CALLS["tasks"][1](service)
+    dsm.auth.relogin.assert_called_once_with("old-sid")
+    assert [sid for sid, _ in dsm.sids] == ["old-sid", "new-sid"]

@@ -13,14 +13,29 @@ import tempfile
 import time
 import unicodedata
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, BinaryIO, Callable, Dict, List, Optional
+from typing import Any, BinaryIO, Callable, Dict, Iterator, List, Optional
 
 import requests
 
 from utils.synology_api import SESSION_EXPIRED_CODES, scrub_secrets
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _session_hidden() -> Iterator[None]:
+    """Keep the session id out of request errors, whose message holds the URL.
+
+    It stays the same exception, so callers can still tell a timeout from an
+    HTTP error.
+    """
+    try:
+        yield
+    except requests.RequestException as exc:
+        exc.args = (scrub_secrets(exc),)
+        raise exc from None
 
 
 class _MultipartUpload:
@@ -204,7 +219,7 @@ class SynologyFileStation:
             **params,
         }
 
-        try:
+        with _session_hidden():
             if use_post:
                 response = requests.post(
                     self.api_url,
@@ -222,11 +237,6 @@ class SynologyFileStation:
                     timeout=15,
                 )
             response.raise_for_status()
-        except requests.RequestException as exc:
-            # The message holds the URL, and with it the session id. Same
-            # exception, so callers can still tell a timeout from an HTTP error.
-            exc.args = (scrub_secrets(exc),)
-            raise exc from None
 
         return response.json()
 
@@ -737,7 +747,7 @@ class SynologyFileStation:
         # X-SYNO-TOKEN for DSM 7.3.2+ CSRF; requests sets Content-Type with the
         # multipart boundary.
         headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
-        with requests.Session() as session, open(source, "rb") as payload:
+        with _session_hidden(), requests.Session() as session, open(source, "rb") as payload:
             response = session.post(
                 url,
                 files={"file": (filename, payload, media_type)},
@@ -1077,22 +1087,24 @@ class SynologyFileStation:
         # Use the download API and consume raw bytes. response.text is lossy for
         # binary data because requests decodes it before the MCP sees it.
         download_headers = {"X-SYNO-TOKEN": self.syno_token} if self.syno_token else None
-        response = requests.get(
-            f"{self.base_url}/webapi/entry.cgi",
-            params={
-                "api": "SYNO.FileStation.Download",
-                "version": "2",
-                "method": "download",
-                "path": formatted_path,
-                "_sid": self.session_id,
-            },
-            headers=download_headers,
-            verify=self.verify_ssl,
-            stream=True,
-            timeout=15,
-        )
+        with _session_hidden():
+            response = requests.get(
+                f"{self.base_url}/webapi/entry.cgi",
+                params={
+                    "api": "SYNO.FileStation.Download",
+                    "version": "2",
+                    "method": "download",
+                    "path": formatted_path,
+                    "_sid": self.session_id,
+                },
+                headers=download_headers,
+                verify=self.verify_ssl,
+                stream=True,
+                timeout=15,
+            )
         try:
-            response.raise_for_status()
+            with _session_hidden():
+                response.raise_for_status()
 
             # Check for API error in the headers (download API is special).
             if "application/json" in response.headers.get("Content-Type", ""):
