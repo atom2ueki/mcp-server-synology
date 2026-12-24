@@ -245,7 +245,7 @@ class SynologyTaskScheduler:
         if not password:
             return _refused(
                 "password_unavailable",
-                "Writing a root-owned script task needs the account password re-confirmed, and none is configured.",
+                "Writing a root-owned script task needs the account password re-confirmed, and none is available.",
             )
         result = self._post("SYNO.Core.User.PasswordConfirm", "auth", 2, {"password": password})
         token = (_data(result) or {}).get("SynoConfirmPWToken") if result.get("success") else None

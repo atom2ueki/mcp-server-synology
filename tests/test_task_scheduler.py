@@ -591,6 +591,21 @@ class TestServerGuards:
         (sent,) = fake.called("SYNO.Core.TaskScheduler", "run")
         assert sent[2]["tasks"] == [{"id": 7, "real_owner": "richard"}]
 
+    def test_root_write_confirms_the_password_of_the_logged_in_account(self):
+        srv = self.server()
+        configured = {"base_url": BASE, "username": "mcp", "password": "configured-pw"}
+        with patch.object(srv, "_credentials_for", return_value=configured):
+            assert srv._session_account(BASE) == ("mcp", "configured-pw")  # no login here
+            with patch("auth.synology_auth.requests.post", return_value=_response(ok({"sid": "sid", "synotoken": "TOK"}))):
+                asyncio.run(srv._handle_login({"base_url": BASE, "username": "richard", "password": PASSWORD}))
+            fake = FakeTaskDSM()
+            g, p = patched(fake)
+            with g, p:
+                out = srv._get_tasks(BASE).set_script_task("x", "id", "bootup")
+        assert out["success"] is True, out
+        (confirm,) = fake.called("SYNO.Core.User.PasswordConfirm", "auth")
+        assert confirm[2]["password"] == PASSWORD
+
     def test_undeclared_argument_is_refused(self):
         srv = self.server()
         with pytest.raises(ToolFailureError) as e:

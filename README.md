@@ -640,7 +640,7 @@ for databases that may be changing during the copy.
 User-defined scripts from Control Panel → Task Scheduler: run at boot-up or shutdown, or on a schedule.
 - **`synology_task_list`** - Read-only: tasks with owner, trigger or schedule, script, last run, and whether DSM saves task output
 - **`synology_task_result`** - Read-only: a task's latest run (or `result_id`), with exit code and output if it was saved
-- **`synology_task_set`** - **DESTRUCTIVE.** Create a script task, or replace the one with that name *(confirm=true)*. Runs as `root` unless `owner` is given; saving a root task re-confirms the configured account's password, as DSM's own dialog does
+- **`synology_task_set`** - **DESTRUCTIVE.** Create a script task, or replace the one with that name *(confirm=true)*. Runs as `root` unless `owner` is given; saving a root task re-confirms the logged-in account's password, as DSM's own dialog does
 - **`synology_task_run`** - **DESTRUCTIVE.** Run a task now, optionally waiting for its result *(confirm=true)*
 - **`synology_task_delete`** - **DESTRUCTIVE.** Delete a task; refused while another task depends on it *(confirm=true)*
 - **`synology_task_output_set`** - Turn "Save output results" on or off *(confirm=true)*. Only runs made while it is on have output to read

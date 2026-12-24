@@ -23,7 +23,7 @@ TOOLS = (
     ),
     ToolSpec(
         name="synology_task_set",
-        description="Create, or update by name, a user-defined script task: triggered at bootup/shutdown or on a schedule, owned by root (default) or another user. A root task re-confirms the configured account's password, as DSM's UI does. Requires confirm=true. Returns before/after read back.",
+        description="Create, or update by name, a user-defined script task: triggered at bootup/shutdown or on a schedule, owned by root (default) or another user. A root task re-confirms the logged-in account's password, as DSM's UI does. Requires confirm=true. Returns before/after read back.",
         schema=nas_required(
             {
                 "name": {
@@ -96,7 +96,7 @@ TOOLS = (
     ),
     ToolSpec(
         name="synology_task_run",
-        description="Run a Task Scheduler task now. With wait_seconds, wait up to that long (max 300) and return the exit status and output of the newest run to finish since the call. DSM gives a run no id to match, so if the same task also runs from its schedule or another caller meanwhile, that run may be the one returned. Requires confirm=true.",
+        description="Run a Task Scheduler task now. With wait_seconds, poll for up to that long (max 300; a DSM request then in progress is allowed to finish) and return the exit status and output of the newest run to finish since the call. DSM gives a run no id to match, so if the same task also runs from its schedule or another caller meanwhile, that run may be the one returned. Requires confirm=true.",
         schema=nas_required(
             {
                 "name": {
