@@ -195,6 +195,45 @@ class TestLosslessUpload:
             make_client().create_file("/docker/audit/sample.bin", "AAAAA", encoding="base64")
 
 
+class ExistingFileSession(UploadSession):
+    """DSM's documented `overwrite` handling when the destination already exists."""
+
+    def post(self, url, *, files, data, headers, verify, timeout):
+        response = super().post(
+            url, files=files, data=data, headers=headers, verify=verify, timeout=timeout
+        )
+        answer = {"success": True}
+        self.capture["stored"] = data.get("overwrite") == "true"
+        if "overwrite" not in data:
+            answer = {"success": False, "error": {"code": self.capture.get("code", 414)}}
+        response.json = lambda: answer
+        return response
+
+
+class TestCreateFileOverExistingFile:
+    @pytest.fixture
+    def capture(self, monkeypatch):
+        capture = {}
+        monkeypatch.setattr(
+            "filestation.synology_filestation.requests.Session",
+            lambda: ExistingFileSession(capture),
+        )
+        return capture
+
+    @pytest.mark.parametrize("code", [414, 1805])
+    def test_existing_file_is_an_error_not_a_silent_skip(self, capture, code):
+        capture["code"] = code
+        with pytest.raises(FileExistsError, match="already exists: /docker/notes.txt"):
+            make_client().create_file("/docker/notes.txt", "new text")
+        assert not capture["stored"]
+
+    def test_overwrite_replaces_the_file(self, capture):
+        result = make_client().create_file("/docker/notes.txt", "new text", overwrite=True)
+        assert result["success"]
+        assert capture["stored"]
+        assert capture["payload"] == b"new text"
+
+
 def test_create_folder_uses_json_arrays(monkeypatch):
     fs = make_client()
     captured = {}

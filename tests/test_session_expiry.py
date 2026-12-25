@@ -86,7 +86,7 @@ def test_create_file_sends_the_whole_content_again(monkeypatch, code):
 
     def post(self, url, files, data, headers, **_):
         sid = url.split("_sid=")[1]
-        sent.append((sid, headers["X-SYNO-TOKEN"], files["file"][1].read(), data["overwrite"]))
+        sent.append((sid, headers["X-SYNO-TOKEN"], files["file"][1].read(), data.get("overwrite")))
         ok = {"success": True} if sid == "new-sid" else {"success": False, "error": {"code": code}}
         return Mock(json=lambda: ok, raise_for_status=lambda: None)
 
@@ -94,8 +94,8 @@ def test_create_file_sends_the_whole_content_again(monkeypatch, code):
     service = SynologyFileStation(URL, "old-sid", syno_token="old-token")
     assert service.create_file("/media/a.txt", "hello")["success"]
     assert sent == [
-        ("old-sid", "old-token", b"hello", "false"),
-        ("new-sid", "new-token", b"hello", "false"),
+        ("old-sid", "old-token", b"hello", None),
+        ("new-sid", "new-token", b"hello", None),
     ]
     dsm.auth.relogin.assert_called_once_with("old-sid")
 

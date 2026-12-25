@@ -582,7 +582,7 @@ The same settings can live in `settings.json` under `server.audit` (`enabled`, `
 - **`create_file`** - Create new files with content
   - `path` (required): Full file path starting with `/`
   - `content` (optional): File content (default: empty string)
-  - `overwrite` (optional): Overwrite existing files (default: false)
+  - `overwrite` (optional): Overwrite existing files (default: false; an existing file is then an error)
   - `encoding` (optional): `text` (default) or strict `base64`; decoded content is limited to 8 MiB
 - **`upload_file`** - Upload a file of any size from the server's own disk *(only with `MCP_UPLOAD_DIR`)*
   - `source` (required): File path relative to the upload directory
