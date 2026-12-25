@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 # session expires (typically after ~1h of inactivity for SYNO.Core.* APIs).
 # Without this, the client's SID stays dead until the process restarts.
 _AUTH_REGISTRY: Dict[str, "SynologyAuth"] = {}
+_REGISTRY_LOCK = threading.Lock()
 
 # Seconds to wait for auth.cgi. Matches the DEFAULT_TIMEOUT the service modules
 # use. Without it these two calls wait forever: a NAS that accepts the TCP
@@ -79,7 +80,7 @@ def get_auth_for_url(base_url: str) -> Optional["SynologyAuth"]:
 class SynologyAuth:
     """Handles Synology NAS authentication using simple API calls."""
 
-    def __init__(self, base_url: str, verify_ssl: bool = False):
+    def __init__(self, base_url: str, verify_ssl: bool = False, *, register: bool = True):
         self.base_url = base_url.rstrip("/")
         self.verify_ssl = verify_ssl
         self.current_session_id: Optional[str] = None
@@ -105,8 +106,14 @@ class SynologyAuth:
         # Serializes relogin() so concurrent DSM-119 recoveries don't each open a
         # separate session (which would leak the orphaned SIDs on the NAS).
         self._relogin_lock = threading.Lock()
+        # Makes forget() and the end of a relogin() exclude each other.
+        self._state_lock = threading.Lock()
+        self._forgotten = False
         # Register this instance for cross-module discovery (see _AUTH_REGISTRY).
-        _AUTH_REGISTRY[self.base_url] = self
+        # A one-off login check must not take the place of the live session's.
+        if register:
+            with _REGISTRY_LOCK:
+                _AUTH_REGISTRY[self.base_url] = self
 
     def login(
         self,
@@ -211,25 +218,35 @@ class SynologyAuth:
                 result = response.json()
 
                 if result.get("success"):
-                    # Store session info for automatic logout
-                    self.current_session_id = result["data"]["sid"]
-                    self.current_session_type = session_type
-                    self.current_syno_token = result["data"].get("synotoken")
-                    # Cache the trusted-device token for relogin(). DSM only
-                    # returns `did` when the request includes
-                    # `enable_device_token=yes` (the first-time-OTP path); on
-                    # the returning-device path we send `device_id` but DSM
-                    # doesn't echo it back, so fall back to the input value.
-                    # Without this, relogin() would lose the device token
-                    # after the first successful login on the steady-state
-                    # configuration and silently fall through to plain
-                    # password auth — which DSM rejects for 2FA accounts.
-                    did = result["data"].get("did") or device_id
-                    if did:
-                        self.current_device_id = did
-                        self._cached_device_id = did
-                    # Cache credentials so relogin() can recover from session expiry.
-                    self._credentials = (username, password)
+                    with self._state_lock:
+                        forgotten = self._forgotten
+                        if not forgotten:
+                            # Store session info for automatic logout
+                            self.current_session_id = result["data"]["sid"]
+                            self.current_session_type = session_type
+                            self.current_syno_token = result["data"].get("synotoken")
+                            # Cache the trusted-device token for relogin(). DSM only
+                            # returns `did` when the request includes
+                            # `enable_device_token=yes` (the first-time-OTP path); on
+                            # the returning-device path we send `device_id` but DSM
+                            # doesn't echo it back, so fall back to the input value.
+                            # Without this, relogin() would lose the device token
+                            # after the first successful login on the steady-state
+                            # configuration and silently fall through to plain
+                            # password auth — which DSM rejects for 2FA accounts.
+                            did = result["data"].get("did") or device_id
+                            if did:
+                                self.current_device_id = did
+                                self._cached_device_id = did
+                            # Cache credentials so relogin() can recover from session expiry.
+                            self._credentials = (username, password)
+                    if forgotten:
+                        # Removed in the portal while DSM answered.
+                        self.logout(result["data"]["sid"], session_type)
+                        return {
+                            "success": False,
+                            "error": {"code": "removed", "message": "The account was just removed"},
+                        }
                     return result
                 else:
                     error_code = result.get("error", {}).get("code", "unknown")
@@ -279,6 +296,9 @@ class SynologyAuth:
         if not self._credentials:
             return False
         with self._relogin_lock:
+            credentials = self._credentials
+            if self._forgotten or not credentials:
+                return False
             # Another thread already recovered the session under the lock.
             if (
                 stale_session_id is not None
@@ -286,7 +306,7 @@ class SynologyAuth:
                 and self.current_session_id != stale_session_id
             ):
                 return True
-            username, password = self._credentials
+            username, password = credentials
             # Reuse the cached device token when available: DSM treats us as
             # a trusted device and won't require OTP. If we never had one
             # (the initial login didn't use enable_device_token), this falls
@@ -298,14 +318,44 @@ class SynologyAuth:
                 device_id=self._cached_device_id,
             )
             success = bool(result.get("success"))
-            if success and self.on_relogin is not None:
-                # Notify the caller so it can resync cached session state with the
-                # new SID. A callback failure must never break the relogin path.
-                try:
-                    self.on_relogin(self.base_url, self.current_session_id, self.current_syno_token)
-                except Exception as exc:  # pragma: no cover - defensive
-                    logger.warning("on_relogin callback failed for %s: %s", self.base_url, exc)
+            with self._state_lock:
+                forgotten = self._forgotten
+                if forgotten:
+                    # The account was removed while DSM answered; the login
+                    # above has just put its credentials back.
+                    self._clear()
+                elif success and self.on_relogin is not None:
+                    # Notify the caller so it can resync cached session state with the
+                    # new SID. A callback failure must never break the relogin path.
+                    try:
+                        self.on_relogin(
+                            self.base_url, self.current_session_id, self.current_syno_token
+                        )
+                    except Exception as exc:  # pragma: no cover - defensive
+                        logger.warning("on_relogin callback failed for %s: %s", self.base_url, exc)
+            if forgotten:
+                if success:
+                    self.logout(result["data"]["sid"])
+                return False
             return success
+
+    def _clear(self) -> None:
+        self.on_relogin = None
+        self._credentials = None
+        self.current_device_id = self._cached_device_id = None
+
+    def forget(self) -> None:
+        """Never log in again by itself, even if a login is running right now.
+
+        Once this returns, `on_relogin` is not called any more.
+        """
+        with self._state_lock:
+            self._forgotten = True
+            self._clear()
+        with _REGISTRY_LOCK:
+            # A new instance for the same NAS may have taken the place already.
+            if _AUTH_REGISTRY.get(self.base_url) is self:
+                del _AUTH_REGISTRY[self.base_url]
 
     def logout(
         self, session_id: Optional[str] = None, session_type: Optional[str] = None

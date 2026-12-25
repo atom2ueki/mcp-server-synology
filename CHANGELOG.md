@@ -3,6 +3,14 @@
 ## [Unreleased]
 
 ### Added
+- **Web portal** — manage NAS units and API keys in the browser at `/portal` on the HTTP port.
+  Registering its one account needs the code from `portal setup-code`. NAS changes apply without a
+  restart, and accounts from `.env` or `settings.json` can be imported into encrypted storage. An
+  activity page shows the latest audit entries. The
+  HTTP server now starts without any NAS, and keeps running when a NAS refuses the login.
+  `portal reset` helps after a lost password; `MCP_PORTAL=false` turns the portal off.
+  **When upgrading:** a reverse proxy that forwards every path now also reaches the portal. Forward
+  only the MCP path, or turn the portal off, if it should stay private.
 - **API keys for the HTTP transport** — until now anything that could reach the HTTP port could
   call every tool. `keys add NAME` creates one key per client, optionally limited to a tool
   profile and to named NAS units; only a hash is stored, and a revoke applies at once. The audit
@@ -41,6 +49,11 @@
   failed until another tool renewed the session.
 
 ### Changed
+- **With several NAS units, a call that can change something must name its NAS** — without
+  `nas_name` it used to go to the oldest session, so an upload could land on another NAS when the
+  first was down. A read without `nas_name` uses the first configured NAS, logs in to it again if
+  needed, and fails rather than moving on; with `AUTO_LOGIN=false` it still uses the oldest
+  session. Setups with one NAS are unchanged.
 - **The usage skill is replaced by an Agent usage section in the README** — `skills/synology-nas/`
   is removed. Its tool-selection, targeting/auth, path, destructive-confirmation and Container
   Manager rules now live in the README's "Agent usage" section, and the most important ones are in

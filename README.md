@@ -305,7 +305,7 @@ The path is whatever `MCP_HTTP_PATH` is set to (default `/mcp`). No `command`, n
 
 #### API keys
 
-**Without an API key, anything that can reach the HTTP port can call every tool with your NAS account.** A home network is not a safe boundary for that: guests, smart devices and any infected computer are on it too. Create one key per client:
+**Without an API key, anything that can reach the HTTP port can call every tool with your NAS account.** A home network is not a safe boundary for that: guests, smart devices and any infected computer are on it too. Create one key per client, in the [web portal](#️-web-portal) or on the command line:
 
 ```bash
 # In Docker, prefix each command with: docker compose run --rm synology-mcp
@@ -345,6 +345,45 @@ Until then the server accepts requests without a key, as it always did, and logs
 - Leave the published port on loopback (`docker-compose.http.yml` binds `127.0.0.1:8765`) when a reverse proxy on the same host is the only client.
 - `MCP_HTTP_ALLOWED_HOSTS` / `MCP_HTTP_ALLOWED_ORIGINS` protect browsers against DNS rebinding and default to loopback. Behind a reverse proxy set both, minding the differing formats — hosts are bare (`synology-mcp.example.com`), origins are scheme-qualified (`https://synology-mcp.example.com`), as in the commented examples in `docker-compose.http.yml`. They are **not** authentication.
 - Use a [dedicated DSM account](#️-configuration-options) for each NAS: whatever a client may do here, DSM's own permissions still apply.
+
+## 🖥️ Web Portal
+
+Manage NAS units and API keys in the browser. The portal is part of the HTTP server, at `/portal` on the same port:
+
+![NAS units in the web portal](assets/portal-nas.png)
+
+- **NAS units** — add, edit and remove any number of them. Each login is checked before it is stored, including 2FA, and passwords are encrypted and never shown again. Changes apply without a restart.
+- **API keys** — create one per client, choose what it may do and which NAS it may use, revoke it, and require a key from every client.
+- **Activity** — see which client did what, and changes made in the portal.
+
+![API keys in the web portal](assets/portal-keys.png)
+
+### First use
+
+1. Start the server over HTTP ([Docker](#-remote-streamable-http-deployment), or `MCP_HTTP=true python main.py`). It needs no NAS settings: remove `SYNOLOGY_URL`, `SYNOLOGY_USERNAME` and `SYNOLOGY_PASSWORD` and add the NAS in the portal instead.
+2. Open `http://127.0.0.1:8765/portal` and create the portal account. This needs a setup code that only someone with access to the server can get, so nobody else on the network gets there first:
+
+   ```bash
+   docker compose -f docker-compose.http.yml exec synology-mcp-http python main.py portal setup-code
+   ```
+
+   Without Docker: `python main.py portal setup-code`. There is one account. Once it exists, nobody can register another.
+3. Create an API key for each client, add it there, then choose **Require keys**. Until then, whoever reaches the port can use every NAS you add.
+4. Add each NAS with [a DSM account made only for this server](#️-configuration-options).
+
+A NAS that comes from `.env` or `settings.json` is listed too. **Import** stores it encrypted; delete the password from the file afterwards.
+
+### Opening it from another computer
+
+The compose file publishes the port on this computer only. Either put an [HTTPS reverse proxy](#reverse-proxy) in front, or publish it on your home network by changing the port line to `"8765:8765"`. Both need the address you type into the browser in `MCP_HTTP_ALLOWED_HOSTS`, for example `192.168.1.20:8765`. Over plain HTTP, others on the network could read the portal password and the keys; HTTPS prevents that. Do not expose the portal to the internet.
+
+### Details
+
+- The portal password is stored as a salted scrypt hash. After five wrong attempts each further one has to wait, up to a minute. Behind a reverse proxy everyone shares its address for this, unless you set uvicorn's `FORWARDED_ALLOW_IPS` to the proxy's address; the proxy must then set `X-Forwarded-For` itself. Until then, someone on your network who keeps guessing can block sign-in for as long as they continue; open sessions, MCP clients and the command line are not affected. A sign-in lasts 12 hours or until the server restarts.
+- An API key never opens the portal, so a client cannot give itself more access.
+- Forgot the password? `python main.py portal reset` removes the portal account and keeps NAS accounts and keys. Then register again with a new setup code.
+- `MCP_PORTAL=false` turns the portal off. The command line does the same work: `python main.py keys` and `python main.py nas`.
+- **Activity** shows the latest 200 entries of the [audit trail](#-audit-trail-and-tool-annotations), which also records portal changes.
 
 ## 🌟 Xiaozhi Integration
 
@@ -475,7 +514,7 @@ MCP_DISABLED_TOOL_DOMAINS=container,nfs
 
 Withheld means absent from `tools/list` and uncallable, same as a profile. The two filters compose: a tool must pass both. An unknown domain name aborts startup rather than silently filtering nothing, so a typo cannot leave the domain exposed.
 
-Two cautions. Disabling `session` also removes `synology_login`/`synology_logout`. Those are registered whenever auto-login is off **or** no credentials are stored, so the breakage is broader than it looks: a default `AUTO_LOGIN` deployment with no stored credentials is fully bricked too. Leave `session` out unless you know you want that. And disabling a domain is not a safety measure against a destructive tool in it — that is what the profiles and the confirmation gate are for.
+Two cautions. Disabling `session` also removes `synology_login`/`synology_logout`. Those are registered whenever auto-login is off **or** no credentials are stored (over HTTP with the [web portal](#️-web-portal), only when auto-login is off), so the breakage is broader than it looks: a default `AUTO_LOGIN` deployment with no stored credentials is fully bricked too. Leave `session` out unless you know you want that. And disabling a domain is not a safety measure against a destructive tool in it — that is what the profiles and the confirmation gate are for.
 
 The case this exists for is a NAS where part of the stack is managed elsewhere and the Container Manager tools are an expensive, disruptive reach into it — see the note below.
 
@@ -792,8 +831,8 @@ The MCP is designed to be driven by an agent. These rules keep tool use predicta
 
 ### Target and auth
 
-- Start with `synology_list_nas` and `synology_status` when the NAS or the session is unclear. With one NAS configured, omit `nas_name` on later calls only once a session exists; with `AUTO_LOGIN=false`, the first call must pass a listed `nas_name` (which starts the lazy login) or call `synology_login`.
-- Auto-login is on by default (`AUTO_LOGIN=true`). Don't call `synology_login` before every request — it is registered only when auto-login is off, or on with no stored credentials (then it is the way to log in from the tool's arguments). If a tool returns an auth error, check `synology_status` first. With stored credentials, fix them or the 2FA material and restart so auto-login can run; with none stored, call `synology_login`.
+- Start with `synology_list_nas` and `synology_status` when the NAS or the session is unclear. With one NAS configured, omit `nas_name`. With several, a call that can change something must name its NAS. A read without `nas_name` goes to the first one configured and fails when that one cannot be reached. With `AUTO_LOGIN=false`, the first call must pass a listed `nas_name` (which starts the lazy login) or call `synology_login`.
+- Auto-login is on by default (`AUTO_LOGIN=true`). Don't call `synology_login` before every request — it is registered only when auto-login is off, or on with no stored credentials (then it is the way to log in from the tool's arguments). If a tool returns an auth error, check `synology_status` first. With stored credentials, fix them or the 2FA material and restart so auto-login can run; with none stored, call `synology_login`, or ask the user to add the NAS in the web portal if that tool is not listed.
 - Multiple NAS units: pass `nas_name` (preferred) or `base_url`, never both. Ask which NAS when the request is ambiguous.
 
 ### Pick the aggregate tool

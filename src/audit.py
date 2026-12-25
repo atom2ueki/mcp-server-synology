@@ -32,6 +32,7 @@ import os
 import re
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -64,6 +65,8 @@ def is_secret_key(name: str) -> bool:
 # One argument value is truncated to this many characters. `create_file` takes
 # a whole payload; the trail records that it was written, not a copy of it.
 MAX_VALUE_CHARS = 512
+MAX_ARGS_CHARS = 16_000
+MAX_ARG_CHARS = 2_000  # each, once the whole is over that limit
 
 # Credentials embedded in a URL (ftp://user:pass@host, https://token@host). The
 # Download Station and reverse-proxy tools accept such URIs verbatim.
@@ -145,6 +148,43 @@ def target_of(arguments: dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _tail(path: Path, max_bytes: int = 16 * 1024 * 1024) -> list[bytes]:
+    """The last complete lines of a file; nothing when it does not exist."""
+    try:
+        with open(path, "rb") as log:
+            size = log.seek(0, os.SEEK_END)
+            start = max(0, size - max_bytes)
+            log.seek(start)
+            lines = log.read(max_bytes).splitlines()
+    except FileNotFoundError:
+        return []
+    return lines[1:] if start else lines
+
+
+def _bounded(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Redacted arguments, cut to a size one record may have.
+
+    Each string is already cut, but not their number, and one huge line would
+    push the records before it out of sight. The first arguments are kept, so
+    the caller puts the ones that say what was touched in front.
+    """
+    size = len(json.dumps(arguments, ensure_ascii=False))
+    if size <= MAX_ARGS_CHARS:
+        return arguments
+    kept: dict[str, Any] = {}
+    room = MAX_ARGS_CHARS
+    for key, value in arguments.items():
+        text = json.dumps(value, ensure_ascii=False)
+        if len(text) > MAX_ARG_CHARS:
+            value = f"{text[:MAX_ARG_CHARS]}...({len(text)} chars)"
+        room -= len(json.dumps({key[:64]: value}, ensure_ascii=False))
+        if room < 0:
+            break
+        kept[key[:64]] = value
+    kept["_shortened_from_chars"] = size
+    return kept
+
+
 class AuditLog:
     """Append-only JSONL writer with size-based rotation."""
 
@@ -194,10 +234,10 @@ class AuditLog:
             "event": event,
             "run": self.run_id,
             "pid": os.getpid(),
-            "tool": tool,
+            "tool": tool[:MAX_VALUE_CHARS],
             "risk": risk,
-            "target": target_of(arguments),
-            "args": redact(arguments),
+            "target": (target_of(arguments) or "")[:MAX_ARGS_CHARS] or None,
+            "args": _bounded(redact(arguments)),
             "outcome": outcome,
             "duration_ms": round(duration_ms, 1) if duration_ms is not None else None,
         }
@@ -266,6 +306,45 @@ class AuditLog:
             if source.exists():
                 source.replace(self.path.with_name(f"{self.path.name}.{index + 1}"))
         self.path.replace(self.path.with_name(f"{self.path.name}.1"))
+
+    # -- reading ---------------------------------------------------------
+
+    def recent(self, limit: int, *, changes_only: bool = False) -> list[dict[str, Any]]:
+        """The newest records first, from the end of the log and its predecessor.
+
+        An intent record is left out once the outcome of its call is known.
+        """
+        if not self.path.parent.is_dir():
+            return []
+        # Both under the lock of the writers: a rotation in between would show
+        # the same file twice.
+        with self._lock, FileLock(str(self.path) + ".lock", timeout=5, mode=0o600):
+            tails = [_tail(self.path), _tail(self.path.with_name(f"{self.path.name}.1"))]
+        found: list[dict[str, Any]] = []
+        finished: Counter[str] = Counter()
+        for lines in tails:
+            for line in reversed(lines):
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                # Records from before there was a call id are matched by content.
+                call = entry.get("call") or json.dumps(
+                    [entry.get(k) for k in ("run", "tool", "args")], sort_keys=True
+                )
+                if entry.get("outcome") != "started":
+                    finished[call] += 1
+                elif finished[call]:
+                    finished[call] -= 1
+                    continue
+                if changes_only and entry.get("risk") == "read":
+                    continue
+                found.append(entry)
+                if len(found) >= limit:
+                    return found
+        return found
 
     # -- pre-flight ------------------------------------------------------
 

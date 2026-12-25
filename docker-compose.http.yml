@@ -42,7 +42,8 @@ services:
       # - MCP_HTTP_ALLOWED_ORIGINS=https://synology-mcp.example.com
       - XDG_CONFIG_HOME=/home/mcpuser/.config
       - MCP_DATA_DIR=/app/data
-      # Required: Synology NAS connection
+      # One NAS. Or remove these three and add NAS units in the web portal at
+      # /portal, which stores the passwords encrypted.
       - SYNOLOGY_URL=https://your-nas.example.com:5001
       - SYNOLOGY_USERNAME=your_username
       - SYNOLOGY_PASSWORD=your_password

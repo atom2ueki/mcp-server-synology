@@ -6,12 +6,13 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
-from typing import Optional, Sequence
+from typing import Sequence
 
 from api_keys import PROFILES, ApiKeyStore
-from auth import SynologyAuth
 from config import config
+from nas_accounts import LoginRefusedError, check_login
 from nas_store import clean_url
+from portal.accounts import PortalAccount
 from secure_store import StoreError
 
 
@@ -42,7 +43,9 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("--url", required=True, help="e.g. https://192.168.1.10:5001")
     add.add_argument("--username", required=True, help="an account made only for this server")
     add.add_argument("--otp", action="store_true", help="ask for a 2FA code")
-    add.add_argument("--verify-ssl", action=argparse.BooleanOptionalAction, default=config.verify_ssl)
+    add.add_argument(
+        "--verify-ssl", action=argparse.BooleanOptionalAction, default=config.verify_ssl
+    )
     add.add_argument(
         "--write-path", action="append", metavar="PATH", help="allow writes only below this path"
     )
@@ -50,6 +53,11 @@ def _parser() -> argparse.ArgumentParser:
     actions.add_parser("list", help="show the stored NAS accounts, without passwords")
     remove = actions.add_parser("remove", help="forget a stored NAS account")
     remove.add_argument("name")
+
+    portal = areas.add_parser("portal", help="the web portal")
+    actions = portal.add_subparsers(dest="action", required=True)
+    actions.add_parser("setup-code", help="print the code for creating the portal account")
+    actions.add_parser("reset", help="forget the portal account, e.g. after losing its password")
     return parser
 
 
@@ -61,7 +69,9 @@ def _keys(args: argparse.Namespace) -> int:
         if unknown:
             raise ValueError(f"no NAS named {', '.join(unknown)}; configured: {', '.join(known)}")
         token = store.create(args.name, profile=args.profile, nas=args.nas)
-        print(f"API key for {args.name}. It is not stored and cannot be shown again:", file=sys.stderr)
+        print(
+            f"API key for {args.name}. It is not stored and cannot be shown again:", file=sys.stderr
+        )
         print(token)
         if not store.required:
             print("Requests without a key still work; see: keys require on", file=sys.stderr)
@@ -104,15 +114,13 @@ def _nas(args: argparse.Namespace) -> int:
                 raise ValueError(f"NAS '{name}' already uses {url}")
         password = _read_secret(f"Password for {args.username}: ")
         otp_code = _read_secret("2FA code: ").strip() if args.otp else None
-        auth = SynologyAuth(url, verify_ssl=args.verify_ssl)
-        result = auth.login(args.username, password, otp_code=otp_code)
-        if not result.get("success"):
-            code = result.get("error", {}).get("code", "unknown")
-            hint = " (this account needs --otp)" if code == 403 and not otp_code else ""
-            raise ValueError(f"the NAS refused the login: {code}{hint}. Nothing was stored.")
-        data = result["data"]
-        device_id: Optional[str] = (data.get("did") or data.get("device_id")) if otp_code else None
-        logged_out = auth.logout(data["sid"]).get("success")
+        try:
+            device_id, logged_out = check_login(
+                url, args.username, password, verify_ssl=args.verify_ssl, otp_code=otp_code
+            )
+        except LoginRefusedError as exc:
+            hint = " Add --otp." if exc.otp_required else ""
+            raise ValueError(f"{exc}.{hint} Nothing was stored.") from exc
         only_env_nas = not config.nas_configs and config.has_synology_credentials()
         store.add(
             args.name,
@@ -128,7 +136,10 @@ def _nas(args: argparse.Namespace) -> int:
         if not logged_out:
             print("Could not end the test session; DSM will expire it.", file=sys.stderr)
         if otp_code and not device_id:
-            print("DSM returned no device token; the next login will need a 2FA code.", file=sys.stderr)
+            print(
+                "DSM returned no device token; the next login will need a 2FA code.",
+                file=sys.stderr,
+            )
         if only_env_nas:
             print(
                 "SYNOLOGY_URL is ignored once a named NAS exists; add that NAS here too.",
@@ -141,6 +152,12 @@ def _nas(args: argparse.Namespace) -> int:
         if not store.remove(args.name):
             raise ValueError(f"no stored NAS named '{args.name}'")
         print(f"Removed {args.name}. Restart the server to disconnect it.")
+        if config.env_nas_returns():
+            print(
+                "SYNOLOGY_URL and its password are still in the environment. After a restart "
+                "that account is used.",
+                file=sys.stderr,
+            )
         if args.name in config.overridden_nas:
             print(
                 f"settings.json also defines '{args.name}'. After a restart that account is used, "
@@ -150,10 +167,21 @@ def _nas(args: argparse.Namespace) -> int:
     return 0
 
 
+def _portal(args: argparse.Namespace) -> int:
+    account = PortalAccount(config.data_dir / "portal.json")
+    if args.action == "setup-code":
+        print(account.setup_code())
+        return 0
+    account.reset()
+    print("The portal account is gone and everyone is signed out. NAS accounts and API keys stay.")
+    print("To create a new one, run 'portal setup-code' and open the portal.")
+    return 0
+
+
 def run(argv: Sequence[str]) -> int:
     args = _parser().parse_args(argv)
     try:
-        return _keys(args) if args.area == "keys" else _nas(args)
+        return {"keys": _keys, "nas": _nas, "portal": _portal}[args.area](args)
     except (StoreError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

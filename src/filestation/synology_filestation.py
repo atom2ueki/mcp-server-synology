@@ -135,7 +135,7 @@ class SynologyFileStation:
             headers["X-SYNO-TOKEN"] = self.syno_token
         return headers
 
-    def _relogin_and_refresh(self) -> bool:
+    def _relogin_and_refresh(self, stale_session_id: str) -> bool:
         """Re-authenticate via the SynologyAuth registered for this base_url.
 
         On success, refreshes this instance's `_sid` / X-SYNO-TOKEN and returns
@@ -147,7 +147,6 @@ class SynologyFileStation:
         `SynologyAuth.relogin()` so that concurrent recoveries collapse into a
         single relogin (matching SynologyAPIClient's behavior).
         """
-        stale_session_id = self.session_id
         try:
             from auth.synology_auth import get_auth_for_url
         except ImportError as exc:
@@ -180,10 +179,12 @@ class SynologyFileStation:
         same single-retry re-auth that SynologyAPIClient performs; otherwise the
         SID stays dead until the process is restarted.
         """
+        # Taken before the call: another one may renew the session meanwhile.
+        used = self.session_id
         data = self._send(api, version, method, use_post, params)
 
         if not data.get("success") and data.get("error", {}).get("code") in SESSION_EXPIRED_CODES:
-            if self._relogin_and_refresh():
+            if self._relogin_and_refresh(used):
                 data = self._send(api, version, method, use_post, params)
 
         if not data.get("success"):
@@ -700,12 +701,13 @@ class SynologyFileStation:
             temp_file_path = temp_file.name
 
         try:
+            used = self.session_id
             result = self._post_content(temp_file_path, directory, filename, media_type, overwrite)
             # DSM refused the session before storing anything, so sending again is safe.
             if (
                 not result.get("success")
                 and result.get("error", {}).get("code") in SESSION_EXPIRED_CODES
-                and self._relogin_and_refresh()
+                and self._relogin_and_refresh(used)
             ):
                 result = self._post_content(
                     temp_file_path, directory, filename, media_type, overwrite

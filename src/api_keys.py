@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
@@ -63,6 +63,9 @@ class ApiKeyStore:
         self._always_require = always_require
         self._lock = threading.Lock()
         self._stamp: Optional[tuple[int, ...]] = None
+        #: The file was there once, read or written by this process. If it is
+        #: gone later, it was lost, and nobody may be let in without a key.
+        self._existed = False
         self._clients: dict[str, Client] = {}
         self._required = False
 
@@ -74,14 +77,20 @@ class ApiKeyStore:
             info = self._store.path.stat()
             # Mode and owner too: a file opened up to others must be re-checked.
             stamp = (
-                info.st_mtime_ns, info.st_ctime_ns, info.st_size,
-                info.st_ino, info.st_mode, info.st_uid,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+                info.st_size,
+                info.st_ino,
+                info.st_mode,
+                info.st_uid,
             )
         except FileNotFoundError:
-            if self._stamp is not None:
+            if self._existed:
                 # Keys were in force a moment ago. A vanished file must not
                 # quietly turn the server back into an open one.
-                raise StoreError(f"{self._store.path} disappeared while the server was running") from None
+                raise StoreError(
+                    f"{self._store.path} disappeared while the server was running"
+                ) from None
             return
         except OSError as exc:
             raise StoreError(f"cannot read {self._store.path}: {exc}") from exc
@@ -98,7 +107,10 @@ class ApiKeyStore:
                     raise ValueError(f"unknown profile {entry['profile']!r}")
                 nas = entry["nas"]
                 clients[entry["hash"]] = Client(
-                    entry["id"], entry["name"], entry["profile"], None if nas is None else tuple(nas)
+                    entry["id"],
+                    entry["name"],
+                    entry["profile"],
+                    None if nas is None else tuple(nas),
                 )
             required = data.get("require", False)
             if not isinstance(required, bool):
@@ -106,6 +118,7 @@ class ApiKeyStore:
         except (KeyError, TypeError, ValueError) as exc:
             raise StoreError(f"{self._store.path} is malformed: {exc}") from exc
         self._clients, self._required, self._stamp = clients, required, stamp
+        self._existed = True
 
     @property
     def required(self) -> bool:
@@ -121,12 +134,31 @@ class ApiKeyStore:
 
     def entries(self) -> list[dict[str, Any]]:
         """Stored keys without their hashes."""
+        data = self._store.load()
+        if data:
+            self._existed = True
+        elif self._existed:
+            raise self._lost()
         return [
             {key: value for key, value in entry.items() if key != "hash"}
-            for entry in self._store.load().get("keys", [])
+            for entry in data.get("keys", [])
         ]
 
     # -- writing ---------------------------------------------------------
+
+    def _lost(self) -> StoreError:
+        return StoreError(f"{self._store.path} disappeared while the server was running")
+
+    def _update(self, change: Callable[[dict[str, Any]], Any]) -> Any:
+        def checked(data: dict[str, Any]) -> Any:
+            # Writing would replace a lost file by one that requires no key.
+            if self._existed and not self._store.path.exists():
+                raise self._lost()
+            return change(data)
+
+        result = self._store.update(checked)
+        self._existed = True
+        return result
 
     def create(self, name: str, *, profile: str = "full", nas: Optional[list[str]] = None) -> str:
         """Store a new key and return it. It cannot be shown again."""
@@ -154,7 +186,7 @@ class ApiKeyStore:
                 }
             )
 
-        self._store.update(change)
+        self._update(change)
         return token
 
     def revoke(self, name: str) -> bool:
@@ -164,7 +196,17 @@ class ApiKeyStore:
             data["keys"] = kept
             return len(kept) != len(keys)
 
-        return bool(self._store.update(change))
+        return bool(self._update(change))
+
+    def rename_nas(self, old: str, new: str) -> None:
+        """Keep limited keys working when a NAS gets another name."""
+
+        def change(data: dict[str, Any]) -> None:
+            for entry in data.get("keys", []):
+                if entry["nas"]:
+                    entry["nas"] = [new if name == old else name for name in entry["nas"]]
+
+        self._update(change)
 
     def set_required(self, required: bool) -> None:
         def change(data: dict[str, Any]) -> None:
@@ -172,7 +214,7 @@ class ApiKeyStore:
                 raise ValueError("create a key first; otherwise no client could connect")
             data["require"] = required
 
-        self._store.update(change)
+        self._update(change)
 
 
 class ApiKeyMiddleware:
@@ -211,9 +253,7 @@ class ApiKeyMiddleware:
         if client is not None:
             # The SDK ties an MCP session to this identity, so one client cannot
             # continue a session another client opened.
-            scope["user"] = AuthenticatedUser(
-                AccessToken(token="", client_id=client.id, scopes=[])
-            )
+            scope["user"] = AuthenticatedUser(AccessToken(token="", client_id=client.id, scopes=[]))
         await self.app(scope, receive, send)
 
 

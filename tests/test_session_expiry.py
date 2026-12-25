@@ -129,9 +129,10 @@ def test_a_failed_transfer_does_not_show_the_session(monkeypatch, call):
     assert "new-sid" not in str(caught.value)
 
 
-def test_a_session_renewed_by_another_call_is_not_replaced(monkeypatch):
+@pytest.mark.parametrize("name", ["files", "tasks"])
+def test_a_session_renewed_by_another_call_is_not_replaced(monkeypatch, name):
     dsm = Dsm(monkeypatch, 119)
-    service = SynologyDownloadStation(URL, "old-sid")
+    service = CALLS[name][0](URL, "old-sid")
     answer = requests.get
 
     def overtaken(url, **kwargs):
@@ -140,6 +141,6 @@ def test_a_session_renewed_by_another_call_is_not_replaced(monkeypatch):
         return result
 
     monkeypatch.setattr(requests, "get", overtaken)
-    CALLS["tasks"][1](service)
+    CALLS[name][1](service)
     dsm.auth.relogin.assert_called_once_with("old-sid")
     assert [sid for sid, _ in dsm.sids] == ["old-sid", "new-sid"]
