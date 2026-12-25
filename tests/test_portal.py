@@ -779,7 +779,7 @@ def test_with_several_nas_a_change_must_name_one(site, monkeypatch, auto_login):
         server._tool_registry[tool_name] = (tool, handler)
 
     def call(tool_name, **arguments):
-        asyncio.run(server._dispatch_tool(tool_name, {"path": "/a", **arguments}))
+        asyncio.run(server._dispatch_tool(tool_name, arguments))
 
     site.ok("POST", "nas", HOME)
     call("create_directory", folder_path="/a", name="b")  # one NAS: nothing to choose
@@ -787,7 +787,7 @@ def test_with_several_nas_a_change_must_name_one(site, monkeypatch, auto_login):
     with pytest.raises(mcp_server.ToolFailureError, match="home, office"):
         call("create_directory", folder_path="/a", name="b")
     assert len(reached) == 1
-    call("list_directory")
+    call("list_directory", path="/a")
     call("create_directory", folder_path="/a", name="b", nas_name="office")
     assert len(reached) == 3
 
