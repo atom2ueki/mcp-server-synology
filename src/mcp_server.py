@@ -674,7 +674,7 @@ class SynologyMCPServer:
         if auth is not None and session_id:
             try:
                 result = auth.logout(session_id)
-                problem = None if result.get("success") else result.get("error")
+                problem = None if result.get("success") else result.get("error", "no reason given")
             except Exception as exc:
                 problem = exc
             if problem is not None:
