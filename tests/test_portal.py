@@ -633,6 +633,29 @@ class TestOnDemandLogin:
         assert site.server._needs_login(tool, both)
         assert not site.server._needs_login(tool, {"base_url": HOME["url"]})
 
+    def test_failures_of_startup_and_button_count_too(self, site, monkeypatch, caplog):
+        tries = []
+
+        def refuse(self, *a, **k):
+            tries.append(1)
+            return {"success": False, "error": {"code": 400}}
+
+        self.setup_env(site, monkeypatch, refuse)
+        with pytest.raises(Exception, match="Auto-login failed"):
+            asyncio.run(site.server._auto_login_if_configured())
+        with pytest.raises(RuntimeError, match="Next try in"):
+            site.server._get_base_url({})
+        assert len(tries) == 1
+        assert site.call("POST", "nas/default/connect").status_code == 400
+        assert len(tries) == 2
+
+    def test_a_failed_logout_is_logged(self, site, monkeypatch, caplog):
+        site.ok("POST", "nas", HOME)
+        refused = {"success": False, "error": {"code": 119}}
+        monkeypatch.setattr(FakeDsm, "logout", lambda self, sid: refused)
+        site.ok("DELETE", "nas/home")
+        assert "Could not end the DSM session" in caplog.text
+
     def test_approved_call_without_a_name(self, site, monkeypatch):
         self.setup_env(site, monkeypatch, FakeDsm.login)
         monkeypatch.setattr(site.config, "confirm_mode", "off")
