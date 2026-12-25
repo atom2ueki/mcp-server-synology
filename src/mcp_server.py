@@ -1278,7 +1278,7 @@ class SynologyMCPServer:
                 and not execution_arguments.get("nas_name")
                 and not execution_arguments.get("base_url")
             )
-            resolved = default = self._default_url()
+            resolved = default = self._default_url() if untargeted else None
             if self._needs_login(tool, arguments):
                 resolved = await asyncio.to_thread(self._get_base_url, arguments)
                 if risk is Risk.DESTRUCTIVE and resolved != target:

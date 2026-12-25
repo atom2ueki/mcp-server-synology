@@ -5,10 +5,12 @@
 ### Added
 - **Web portal** — manage NAS units and API keys in the browser at `/portal` on the HTTP port.
   Registering its one account needs the code from `portal setup-code`. NAS changes apply without a
-  restart, and accounts from `.env` or `settings.json` can be imported into encrypted storage. The
-  An activity page shows the latest audit entries. The
+  restart, and accounts from `.env` or `settings.json` can be imported into encrypted storage. An
+  activity page shows the latest audit entries. The
   HTTP server now starts without any NAS, and keeps running when a NAS refuses the login.
   `portal reset` helps after a lost password; `MCP_PORTAL=false` turns the portal off.
+  **When upgrading:** a reverse proxy that forwards every path now also reaches the portal. Forward
+  only the MCP path, or turn the portal off, if it should stay private.
 - **API keys for the HTTP transport** — until now anything that could reach the HTTP port could
   call every tool. `keys add NAME` creates one key per client, optionally limited to a tool
   profile and to named NAS units; only a hash is stored, and a revoke applies at once. The audit
