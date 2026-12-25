@@ -633,6 +633,29 @@ class TestOnDemandLogin:
         assert site.server._needs_login(tool, both)
         assert not site.server._needs_login(tool, {"base_url": HOME["url"]})
 
+    def test_failures_of_startup_and_button_count_too(self, site, monkeypatch, caplog):
+        tries = []
+
+        def refuse(self, *a, **k):
+            tries.append(1)
+            return {"success": False, "error": {"code": 400}}
+
+        self.setup_env(site, monkeypatch, refuse)
+        with pytest.raises(Exception, match="Auto-login failed"):
+            asyncio.run(site.server._auto_login_if_configured())
+        with pytest.raises(RuntimeError, match="Next try in"):
+            site.server._get_base_url({})
+        assert len(tries) == 1
+        assert site.call("POST", "nas/default/connect").status_code == 400
+        assert len(tries) == 2
+
+    def test_a_failed_logout_is_logged(self, site, monkeypatch, caplog):
+        site.ok("POST", "nas", HOME)
+        refused = {"success": False, "error": {"code": 119}}
+        monkeypatch.setattr(FakeDsm, "logout", lambda self, sid: refused)
+        site.ok("DELETE", "nas/home")
+        assert "Could not end the DSM session" in caplog.text
+
     def test_approved_call_without_a_name(self, site, monkeypatch):
         self.setup_env(site, monkeypatch, FakeDsm.login)
         monkeypatch.setattr(site.config, "confirm_mode", "off")
@@ -756,7 +779,7 @@ def test_with_several_nas_a_change_must_name_one(site, monkeypatch, auto_login):
         server._tool_registry[tool_name] = (tool, handler)
 
     def call(tool_name, **arguments):
-        asyncio.run(server._dispatch_tool(tool_name, {"path": "/a", **arguments}))
+        asyncio.run(server._dispatch_tool(tool_name, arguments))
 
     site.ok("POST", "nas", HOME)
     call("create_directory", folder_path="/a", name="b")  # one NAS: nothing to choose
@@ -764,7 +787,7 @@ def test_with_several_nas_a_change_must_name_one(site, monkeypatch, auto_login):
     with pytest.raises(mcp_server.ToolFailureError, match="home, office"):
         call("create_directory", folder_path="/a", name="b")
     assert len(reached) == 1
-    call("list_directory")
+    call("list_directory", path="/a")
     call("create_directory", folder_path="/a", name="b", nas_name="office")
     assert len(reached) == 3
 

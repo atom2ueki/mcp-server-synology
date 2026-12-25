@@ -537,9 +537,10 @@ class SynologyMCPServer:
         )
 
         if not result.get("success"):
-            raise Exception(
-                f"Login to NAS '{label}' failed: {_login_failure_detail(result)}"
-            )
+            reason = f"Login to NAS '{label}' failed: {_login_failure_detail(result)}"
+            self._failed_logins[base_url] = (time.monotonic(), reason)
+            raise Exception(reason)
+        self._failed_logins.pop(base_url, None)
 
         session_id = result["data"]["sid"]
         self.sessions[base_url] = session_id
@@ -592,13 +593,7 @@ class SynologyMCPServer:
         wait = failed_at + self.LOGIN_RETRY_SECONDS - time.monotonic()
         if reason and wait > 0:
             raise RuntimeError(f"{reason} Next try in {round(wait) + 1} seconds.")
-        try:
-            result = self._login_nas(name)
-        except Exception as exc:
-            self._failed_logins[url] = (time.monotonic(), str(exc))
-            raise
-        self._failed_logins.pop(url, None)
-        return result
+        return self._login_nas(name)
 
     def _needs_login(self, tool: types.Tool, arguments: dict) -> bool:
         """Whether resolving the NAS of this call has to log in first."""
@@ -639,7 +634,6 @@ class SynologyMCPServer:
         with self._session_lock(url):
             self._close_session(url)
             self._login_nas(name if name in config.nas_configs else None)
-            self._failed_logins.pop(url, None)
 
     def disconnect_nas(self, name: str) -> None:
         """Stop using a NAS now: end its session and forget its account."""
@@ -679,9 +673,12 @@ class SynologyMCPServer:
             inst_dict.pop(url, None)
         if auth is not None and session_id:
             try:
-                auth.logout(session_id)
+                result = auth.logout(session_id)
+                problem = None if result.get("success") else result.get("error", "no reason given")
             except Exception as exc:
-                logger.warning("Could not end the DSM session on %s: %s", url, exc)
+                problem = exc
+            if problem is not None:
+                logger.warning("Could not end the DSM session on %s: %s", url, problem)
 
     def _default_url(self) -> Optional[str]:
         """The NAS for calls that name none: the first one configured.
