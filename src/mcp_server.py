@@ -410,7 +410,9 @@ class SynologyMCPServer:
             self._withheld_tools += 1
             return
         description = spec.description
-        if (
+        # With MCP_CONFIRM=off destructive calls run without the form, so the
+        # sentence below would tell the model a working tool is refused.
+        if config.confirm_mode != "off" and (
             risk_for(spec.annotations, spec.name) is Risk.DESTRUCTIVE
             or spec.name in self._CONFIRM_SUFFIX_TOOLS
         ):

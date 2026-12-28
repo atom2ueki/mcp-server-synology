@@ -31,6 +31,11 @@
   the byte count is verified on the NAS, and the source is left in place.
 
 ### Fixed
+- **Tool descriptions no longer claim a confirmation form with `MCP_CONFIRM=off`** — every
+  destructive tool (and the overwrite-capable file tools) ended its description with "Destructive
+  calls … require the client's MCP 2026-07-28 confirmation form. Unsupported clients are refused."
+  even when confirmation was off and those calls run directly, so a model could avoid a tool that
+  works. The sentence is now added only when confirmation is on.
 - File Station request errors no longer contain the DSM session id.
 - A tool call cancelled by the client now leaves a `cancelled` audit record.
 - **Audit log no longer breaks every tool call on Windows with Python 3.11/3.12** — `os.fchmod`
