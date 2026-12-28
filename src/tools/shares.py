@@ -9,7 +9,9 @@ from tools._common import ADDITIVE, ToolSpec
 TOOLS = (
     ToolSpec(
         name="synology_create_share",
-        description="Create a new shared folder on a Synology NAS volume",
+        description="Create a new shared folder on a Synology NAS volume. Data checksum "
+        "(btrfs copy-on-write) is ON by default and cannot be changed after creation; pass "
+        "enable_share_cow=false only for a database share that must be No_COW.",
         schema={
             "type": "object",
             "properties": {
@@ -43,6 +45,17 @@ TOOLS = (
                     "description": "Restrict recycle bin access to "
                     "administrators only (default: "
                     "true)",
+                },
+                "enable_share_cow": {
+                    "type": "boolean",
+                    "description": "Data checksum for advanced data integrity (btrfs "
+                    "copy-on-write; DSM's 'Enable data checksum'). Default: true. false "
+                    "makes a No_COW share (databases only). Fixed at creation.",
+                },
+                "enable_share_compress": {
+                    "type": "boolean",
+                    "description": "btrfs file compression (default: false; needs "
+                    "enable_share_cow true)",
                 },
             },
             "required": ["share_name", "vol_path"],

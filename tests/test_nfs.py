@@ -387,9 +387,98 @@ def test_create_share_wire_format_matches_dsm_7_3_2():
         "desc": "hi",
         "enable_recycle_bin": True,
         "recycle_bin_admin_only": True,
-        "enable_share_cow": False,
+        "enable_share_cow": True,
         "enable_share_compress": False,
         "name_org": "",
     }
 
     print("✅ create_share wire format matches DSM 7.3.2 requirement")
+
+
+def test_create_share_no_cow_and_compress_guard():
+    """estate patch: data checksum can be turned off, compression needs it."""
+    import json
+    from unittest.mock import MagicMock
+
+    from nfs.synology_nfs import SynologyNFS
+    nfs = SynologyNFS.__new__(SynologyNFS)
+    nfs._api_call = MagicMock(return_value={"success": True})
+    nfs.create_share(name="db", vol_path="/volume1", enable_share_cow=False)
+    sent = json.loads(nfs._api_call.call_args.kwargs["extra_params"]["shareinfo"])
+    assert sent["enable_share_cow"] is False and sent["enable_share_compress"] is False
+    with pytest.raises(ValueError):
+        nfs.create_share(name="db", vol_path="/volume1", enable_share_cow=False, enable_share_compress=True)
+
+
+def test_create_share_tool_schema_and_handler_defaults():
+    """estate patch: the MCP tool exposes enable_share_cow (default true) and passes it on."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    import mcp_server
+    from tools.shares import TOOLS
+    props = TOOLS[0].schema["properties"]
+    assert props["enable_share_cow"]["type"] == "boolean" and "enable_share_compress" in props
+    srv = mcp_server.SynologyMCPServer.__new__(mcp_server.SynologyMCPServer)
+    fake = MagicMock()
+    fake.create_share.return_value = {"success": True}
+    srv._get_base_url = lambda a: "https://x:5001"
+    srv._get_nfs = lambda u: fake
+    srv._emit_or_raise = lambda r: r
+    asyncio.run(srv._handle_create_share({"share_name": "s", "vol_path": "/volume1"}))
+    kw = fake.create_share.call_args.kwargs
+    assert kw["enable_share_cow"] is True and kw["enable_share_compress"] is False
+    asyncio.run(srv._handle_create_share({"share_name": "s", "vol_path": "/volume1", "enable_share_cow": False}))
+    assert fake.create_share.call_args.kwargs["enable_share_cow"] is False
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"enable_share_cow": "false"},
+        {"enable_share_cow": None},
+        {"enable_share_compress": "false"},
+        {"enable_share_compress": 1},
+        {"enable_share_cow": False, "enable_share_compress": True},
+    ],
+)
+def test_create_share_handler_rejects_bad_flags_before_dsm(arguments):
+    """Non-boolean flags, and compression without COW, are refused before any DSM call."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    import mcp_server
+
+    srv = mcp_server.SynologyMCPServer.__new__(mcp_server.SynologyMCPServer)
+    fake = MagicMock()
+    srv._get_base_url = MagicMock(return_value="https://x:5001")
+    srv._get_nfs = lambda u: fake
+    with pytest.raises(mcp_server.ToolFailureError) as exc:
+        asyncio.run(
+            srv._handle_create_share({"share_name": "s", "vol_path": "/volume1", **arguments})
+        )
+    assert exc.value.payload["error"]["code"] == "invalid_argument"
+    fake.create_share.assert_not_called()
+    srv._get_base_url.assert_not_called()
+
+
+def test_create_share_handler_accepts_a_no_cow_request():
+    """enable_share_cow false with enable_share_compress false (booleans) is a valid No_COW request."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    import mcp_server
+
+    srv = mcp_server.SynologyMCPServer.__new__(mcp_server.SynologyMCPServer)
+    fake = MagicMock()
+    fake.create_share.return_value = {"success": True}
+    srv._get_base_url = lambda a: "https://x:5001"
+    srv._get_nfs = lambda u: fake
+    srv._emit_or_raise = lambda r: r
+    asyncio.run(
+        srv._handle_create_share(
+            {"share_name": "s", "vol_path": "/volume1", "enable_share_cow": False, "enable_share_compress": False}
+        )
+    )
+    kw = fake.create_share.call_args.kwargs
+    assert kw["enable_share_cow"] is False and kw["enable_share_compress"] is False

@@ -123,7 +123,7 @@ class SynologyNFS:
         desc: str = "",
         enable_recycle_bin: bool = True,
         recycle_bin_admin_only: bool = True,
-        enable_share_cow: bool = False,
+        enable_share_cow: bool = True,
         enable_share_compress: bool = False,
     ) -> Dict[str, Any]:
         """Create a new shared folder on the NAS.
@@ -134,7 +134,7 @@ class SynologyNFS:
             desc: Optional description.
             enable_recycle_bin: Enable recycle bin (default True).
             recycle_bin_admin_only: Restrict recycle bin access to admins (default True).
-            enable_share_cow: Enable copy-on-write (default False).
+            enable_share_cow: Data checksum / btrfs copy-on-write (default True; fixed at creation).
             enable_share_compress: Enable share compression (default False).
         """
         # DSM 7.3.2 rejects flat params on SYNO.Core.Share.create with code 403.
@@ -143,6 +143,8 @@ class SynologyNFS:
         # X-SYNO-TOKEN header is added by SynologyAPIClient when a token is set.
         # Verified against DSM 7.3.2-86009 Update 3 by capturing the live web UI
         # request — no Synology Noise/__cIpHeRtExT encryption is involved.
+        if enable_share_compress and not enable_share_cow:
+            raise ValueError("enable_share_compress needs enable_share_cow (data checksum)")
         shareinfo = {
             "name": name,
             "vol_path": vol_path,
