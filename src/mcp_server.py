@@ -2546,6 +2546,19 @@ class SynologyMCPServer:
 
     async def _handle_create_share(self, arguments: dict) -> list[types.TextContent]:
         """Handle creating a new shared folder."""
+        # Both flags are fixed at creation, so a malformed value must not reach DSM:
+        # nothing validates arguments against the schema before this handler.
+        flags = {}
+        for key, default in (("enable_share_cow", True), ("enable_share_compress", False)):
+            value = arguments.get(key, default)
+            if not isinstance(value, bool):
+                raise tool_failure("invalid_argument", f"{key} must be a boolean (true or false).")
+            flags[key] = value
+        if flags["enable_share_compress"] and not flags["enable_share_cow"]:
+            raise tool_failure(
+                "invalid_argument",
+                "enable_share_compress needs enable_share_cow: DSM cannot compress a No_COW share.",
+            )
         base_url = self._get_base_url(arguments)
         nfs = self._get_nfs(base_url)
         result = nfs.create_share(
@@ -2554,8 +2567,7 @@ class SynologyMCPServer:
             desc=arguments.get("description", ""),
             enable_recycle_bin=arguments.get("enable_recycle_bin", True),
             recycle_bin_admin_only=arguments.get("recycle_bin_admin_only", True),
-            enable_share_cow=arguments.get("enable_share_cow", True),
-            enable_share_compress=arguments.get("enable_share_compress", False),
+            **flags,
         )
         return self._emit_or_raise(result)
 
