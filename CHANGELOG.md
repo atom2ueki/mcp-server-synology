@@ -37,8 +37,8 @@
   not allow changing it after creation. The tool now takes `enable_share_cow` (default `true`, data
   checksum on) and `enable_share_compress` (default `false`); `false` remains available for
   database shares that should be No_COW. Compression without copy-on-write, and a value for either
-  flag that is not a boolean, is refused with `invalid_argument` before any DSM call, since both are
-  fixed at creation. **Behaviour change:** a caller that relied on
+  flag that is not a boolean, is refused with `invalid_argument` before the create request is sent
+  (the server may still sign in to the NAS first), since both are fixed at creation. **Behaviour change:** a caller that relied on
   the old No_COW result must now pass `enable_share_cow: false`.
 - File Station request errors no longer contain the DSM session id.
 - A tool call cancelled by the client now leaves a `cancelled` audit record.
