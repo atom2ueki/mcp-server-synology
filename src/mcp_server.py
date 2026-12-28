@@ -2554,6 +2554,8 @@ class SynologyMCPServer:
             desc=arguments.get("description", ""),
             enable_recycle_bin=arguments.get("enable_recycle_bin", True),
             recycle_bin_admin_only=arguments.get("recycle_bin_admin_only", True),
+            enable_share_cow=arguments.get("enable_share_cow", True),
+            enable_share_compress=arguments.get("enable_share_compress", False),
         )
         return self._emit_or_raise(result)
 
