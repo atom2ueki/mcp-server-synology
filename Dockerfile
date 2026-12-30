@@ -9,7 +9,7 @@
 # PR; dependabot-core can treat an unchanged tag as up to date.
 # base-image-drift.yml checks the pin against the registry weekly and fails
 # when it has drifted; that workflow's header explains why it only reports.
-FROM python:3.13.18-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
+FROM python:3.13.18-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
 # Set working directory
 WORKDIR /app
